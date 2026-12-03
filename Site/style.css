@@ -40,14 +40,23 @@ body {
 	font: var(--md-sys-typescale-body-large);
 	font-family: var(--md-sys-typescale-font-family);
 	color: var(--md-sys-color-on-surface);
+	background: transparent;
+	overflow-x: hidden;
+	transition: background-color var(--effect-time) var(--effect);
+}
+
+/* the soft colour glows behind everything: ONE fixed layer (background-attachment: fixed made the browser repaint the whole page on every scroll frame) */
+body::before {
+	content: '';
+	position: fixed;
+	inset: 0;
+	z-index: -1;
+	pointer-events: none;
 	background:
 		radial-gradient(1100px 620px at 8% -8%, color-mix(in srgb, var(--md-sys-color-primary-container) 70%, transparent), transparent 62%),
 		radial-gradient(900px 560px at 108% 18%, color-mix(in srgb, var(--md-sys-color-tertiary-container) 55%, transparent), transparent 62%),
-		radial-gradient(800px 520px at 30% 112%, color-mix(in srgb, var(--md-sys-color-secondary-container) 60%, transparent), transparent 62%),
-		var(--md-sys-color-surface);
-	background-attachment: fixed;
-	overflow-x: hidden;
-	transition: background-color var(--effect-time) var(--effect);
+		radial-gradient(800px 520px at 30% 112%, color-mix(in srgb, var(--md-sys-color-secondary-container) 60%, transparent), transparent 62%);
+	transform: translateZ(0);
 }
 
 a {
@@ -66,29 +75,7 @@ a {
 ::view-transition-old(root) { z-index: 1; }
 ::view-transition-new(root) { z-index: 2; }
 
-/* >> boot splash */
-
-.boot {
-	position: fixed;
-	inset: 0;
-	z-index: 200;
-	display: grid;
-	place-content: center;
-	justify-items: center;
-	gap: 28px;
-	background: var(--md-sys-color-surface);
-	transition: opacity 0.5s var(--effect), visibility 0.5s;
-}
-
-html:not(.booting) .boot {
-	opacity: 0;
-	visibility: hidden;
-	pointer-events: none;
-}
-
-.boot md-progress-indicator {
-	width: min(240px, 60vw);
-}
+/* >> boot splash: the splash itself lives in index.html (inline) so it shows before anything loads */
 
 html.booting .app,
 html.booting .fab,
@@ -107,25 +94,9 @@ html.booting .nav-bar {
 	pointer-events: none;
 }
 
-.blob {
-	position: absolute;
-	left: var(--x);
-	top: var(--y);
-	width: var(--s);
-	height: var(--s);
-	opacity: var(--o, 0.5);
-	transform: translate(calc(var(--px, 0) * var(--d) * 1px), calc(var(--py, 0) * var(--d) * 1px));
-	will-change: transform;
-}
-
-.blob md-shape {
-	width: 100%;
-	height: 100%;
-	animation: drift var(--t, 60s) linear infinite;
-}
-
+/* turning is done with the individual `rotate` property on a plain wrapper: the browser's compositor runs it, the page restyles nothing */
 @keyframes drift {
-	to { transform: rotate(360deg); }
+	to { rotate: 360deg; }
 }
 
 /* >> layout */
@@ -171,17 +142,23 @@ html.booting .nav-bar {
 	position: absolute;
 	inset: -14%;
 	opacity: 0.9;
+	animation: drift 40s linear infinite;
+	will-change: rotate;
 }
 
 .avatar .halo md-shape {
 	width: 100%;
 	height: 100%;
-	animation: drift 40s linear infinite;
 }
 
 .avatar .face {
 	position: absolute;
 	inset: 0;
+}
+
+.avatar .face.ghost {
+	z-index: 2;
+	pointer-events: none;
 }
 
 .avatar .face md-shape {
@@ -207,12 +184,15 @@ html.booting .nav-bar {
 	font-weight: 700;
 	letter-spacing: -0.035em;
 	color: var(--md-sys-color-on-surface);
+	-webkit-user-select: none;
+	user-select: none;
+	-webkit-tap-highlight-color: transparent;
 }
 
 .name .ch {
 	display: inline-block;
 	transition: transform var(--spring-fast-time) var(--spring-fast), color var(--effect-time) var(--effect);
-	cursor: default;
+	cursor: pointer;
 	white-space: pre;
 }
 
@@ -244,9 +224,7 @@ html.booting .nav-bar {
 	max-width: 100%;
 	padding: 6px;
 	border-radius: var(--md-sys-shape-corner-full);
-	background: color-mix(in srgb, var(--md-sys-color-surface-container) 82%, transparent);
-	backdrop-filter: blur(18px) saturate(1.4);
-	-webkit-backdrop-filter: blur(18px) saturate(1.4);
+	background: color-mix(in srgb, var(--md-sys-color-surface-container) 93%, transparent);
 	box-shadow: 0 0 0 1px color-mix(in srgb, var(--md-sys-color-outline-variant) 70%, transparent);
 	transition: box-shadow var(--effect-time) var(--effect), transform var(--spring-time) var(--spring);
 	overflow-x: auto;
@@ -278,12 +256,20 @@ html.booting .nav-bar {
 
 /* >> tab panels */
 
+@keyframes panel-in { from { opacity: 0; transform: translateY(8px); } }
+
+/* a tab that is not shown stays in the page but skips ALL layout and painting (content-visibility: hidden), so showing it later only has
+   to lay out, not style + build it from nothing. it takes no space and is not reachable by keyboard or screen reader. */
 .panel {
-	display: none;
+	display: block;
+	content-visibility: hidden;
 }
 
 .panel.active {
-	display: block;
+	content-visibility: visible;
+	animation: panel-in 0.22s ease-out;
+	/* the page inside a tab is laid out and styled on its own: nothing in it can invalidate the header or the nav, and vice versa */
+	contain: layout style;
 }
 
 .panel-head {
@@ -399,7 +385,7 @@ md-card.tone:active {
 }
 
 md-card.tone:hover .shape-icon .icon { transform: scale(1.18) rotate(-8deg); }
-md-card.tone:hover .shape-icon md-shape { animation: drift 8s linear infinite; }
+md-card.tone:hover .shape-icon md-shape { animation: drift 8s linear infinite; will-change: rotate; }
 
 .card-text {
 	margin: 0 0 10px;
@@ -671,25 +657,26 @@ md-expansion-panel:hover { transform: scale(1.006); }
 
 .contact-grid {
 	display: grid;
-	grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr));
+	grid-template-columns: repeat(auto-fill, minmax(min(100%, 380px), 1fr));
 	gap: 20px;
 }
 
 .contact-card .card-body {
 	display: flex;
 	align-items: center;
-	gap: 18px;
-	padding: 22px 22px 22px 24px;
+	gap: 20px;
+	padding: 24px 22px 24px 24px;
 }
 
 .contact-icon {
 	position: relative;
 	flex: none;
-	width: 64px;
-	height: 64px;
+	width: 80px;
+	height: 80px;
 	display: grid;
 	place-items: center;
-	color: var(--tone-on-accent);
+	color: var(--ic-fg);
+	transition: transform var(--spring-time) var(--spring);
 }
 
 .contact-icon md-shape {
@@ -699,45 +686,84 @@ md-expansion-panel:hover { transform: scale(1.006); }
 	height: 100%;
 }
 
-.contact-icon svg,
-.contact-icon img,
+.contact-icon .glyph {
+	position: relative;
+	display: grid;
+	place-items: center;
+	width: 38px;
+	height: 38px;
+}
+
+.contact-icon .glyph svg {
+	width: 100%;
+	height: 100%;
+	fill: currentColor;
+}
+
+.contact-icon .glyph.photo {
+	width: 62px;
+	height: 62px;
+	border-radius: 50%;
+	overflow: hidden;
+}
+
+.contact-icon .glyph.photo img {
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+}
+
 .contact-icon .icon {
 	position: relative;
-	width: 28px;
-	height: 28px;
-	object-fit: contain;
-	fill: currentColor;
-	font-size: 28px;
-	transition: transform var(--spring-time) var(--spring);
+	font-size: 36px;
 }
 
-md-card.tone:hover .contact-icon svg,
-md-card.tone:hover .contact-icon img,
-md-card.tone:hover .contact-icon .icon { transform: scale(1.2) rotate(-10deg); }
+md-card.tone:hover .contact-icon { transform: scale(1.1) rotate(-8deg); }
 
-.contact-label {
+.contact-text {
 	flex: 1;
 	min-width: 0;
-	font-size: 1.3rem;
-	font-weight: 600;
-	letter-spacing: -0.01em;
-	overflow: hidden;
-	text-overflow: ellipsis;
+	display: grid;
+	gap: 3px;
 }
 
-.contact-label small {
-	display: block;
-	font-size: 0.85rem;
-	font-weight: 400;
-	opacity: 0.75;
-	margin-top: 2px;
+.contact-label {
+	font-size: 1.35rem;
+	font-weight: 700;
+	letter-spacing: -0.015em;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.contact-sub {
+	font-size: 0.95rem;
+	opacity: 0.78;
 }
 
 .contact-actions {
 	display: flex;
-	gap: 2px;
+	align-items: center;
+	gap: 4px;
 	flex: none;
 }
+
+.contact-go {
+	display: grid;
+	place-items: center;
+	width: 46px;
+	height: 46px;
+	border-radius: 50%;
+	background: var(--tone-accent);
+	color: var(--tone-on-accent);
+	transition: transform var(--spring-time) var(--spring), border-radius var(--spring-time) var(--spring);
+}
+
+.contact-go .material-symbols-rounded {
+	font-size: 24px;
+}
+
+md-card.tone:hover .contact-go { transform: translate(3px, -3px) scale(1.08); border-radius: 16px; }
 
 /* >> theme picker */
 
@@ -747,6 +773,7 @@ md-card.tone:hover .contact-icon .icon { transform: scale(1.2) rotate(-10deg); }
 	bottom: calc(clamp(16px, 3vw, 32px) + var(--nav-bottom));
 	z-index: 50;
 	transition: opacity 0.5s var(--effect);
+	contain: layout style;
 }
 
 dialog.sheet {
@@ -767,7 +794,6 @@ dialog.sheet[open] {
 
 dialog.sheet::backdrop {
 	background: color-mix(in srgb, var(--md-sys-color-scrim) 45%, transparent);
-	backdrop-filter: blur(6px);
 	animation: fade-in var(--effect-time) var(--effect) both;
 }
 
@@ -881,34 +907,158 @@ dialog.sheet::backdrop {
 	color: var(--md-sys-color-on-surface-variant);
 }
 
-/* >> lightbox */
+/* >> viewer (pictures and videos: title, arrows, dots, counter) */
 
 dialog.lightbox {
-	width: min(1000px, calc(100vw - 24px));
-	max-height: calc(100dvh - 24px);
-	padding: 12px;
+	width: min(1180px, calc(100vw - 20px));
+	height: min(920px, calc(100dvh - 20px));
+	max-width: none;
+	max-height: none;
+	padding: 14px 16px 16px;
 	border: 0;
-	border-radius: 32px;
+	border-radius: 34px;
 	background: var(--md-sys-color-surface-container-high);
 	color: var(--md-sys-color-on-surface);
 	overflow: hidden;
 }
 
-dialog.lightbox[open] { animation: sheet-in var(--spring-time) var(--spring) both; }
-dialog.lightbox::backdrop { background: color-mix(in srgb, var(--md-sys-color-scrim) 70%, transparent); backdrop-filter: blur(8px); }
-
-dialog.lightbox .bar {
+dialog.lightbox[open] {
 	display: flex;
-	justify-content: flex-end;
-	padding-bottom: 8px;
+	flex-direction: column;
+	gap: 12px;
+	animation: sheet-in var(--spring-time) var(--spring) both;
 }
 
-dialog.lightbox img {
+dialog.lightbox::backdrop {
+	background: color-mix(in srgb, var(--md-sys-color-scrim) 72%, transparent);
+}
+
+.viewer-top {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	padding: 2px 2px 0 8px;
+}
+
+.viewer-title {
+	flex: 1;
+	min-width: 0;
+}
+
+.viewer-title h3 {
+	margin: 0;
+	font-size: clamp(1.1rem, 2.6vw, 1.5rem);
+	font-weight: 650;
+	letter-spacing: -0.01em;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.viewer-title small {
 	display: block;
+	margin-top: 2px;
+	color: var(--md-sys-color-on-surface-variant);
+}
+
+.viewer-count {
+	flex: none;
+	padding: 7px 16px;
+	border-radius: 999px;
+	background: var(--md-sys-color-secondary-container);
+	color: var(--md-sys-color-on-secondary-container);
+	font-weight: 700;
+	font-variant-numeric: tabular-nums;
+}
+
+.viewer-stage {
+	position: relative;
+	flex: 1;
+	min-height: 0;
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr) auto;
+	align-items: center;
+	gap: 10px;
+}
+
+.viewer-media {
+	position: relative;
+	height: 100%;
+	min-height: 0;
+	border-radius: 26px;
+	overflow: hidden;
+	background: var(--md-sys-color-surface-container-lowest);
+	touch-action: pan-y;
+}
+
+.viewer-slide {
+	position: absolute;
+	inset: 0;
+}
+
+.viewer-slide img,
+.viewer-slide video {
+	position: absolute;
+	inset: 0;
 	width: 100%;
-	max-height: calc(100dvh - 120px);
+	height: 100%;
+	display: block;
 	object-fit: contain;
-	border-radius: 22px;
+	background: transparent;
+}
+
+.viewer-slide .buffer {
+	position: absolute;
+	inset: 0;
+	display: grid;
+	place-items: center;
+	pointer-events: none;
+	transition: opacity var(--effect-time) var(--effect);
+}
+
+.viewer-slide .buffer.done { opacity: 0; }
+
+.viewer-dots {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	gap: 8px;
+	min-height: 24px;
+}
+
+.viewer-dots[hidden],
+.viewer-nav[hidden] { display: none; }
+
+.vdot {
+	flex: none;
+	width: 10px;
+	height: 10px;
+	padding: 0;
+	border: 0;
+	border-radius: 50%;
+	background: color-mix(in srgb, var(--md-sys-color-on-surface) 30%, transparent);
+	cursor: pointer;
+	transform: scale(calc(1 - var(--d, 0) * 0.07));
+	opacity: calc(1 - var(--d, 0) * 0.1);
+	transition: width var(--spring-time) var(--spring), background-color var(--effect-time) var(--effect), transform var(--spring-time) var(--spring);
+}
+
+.vdot:hover { background: color-mix(in srgb, var(--md-sys-color-primary) 70%, transparent); }
+
+.vdot.on {
+	width: 32px;
+	border-radius: 999px;
+	background: var(--md-sys-color-primary);
+	transform: none;
+	opacity: 1;
+}
+
+@media (max-width: 700px) {
+	dialog.lightbox { padding: 10px; border-radius: 26px; }
+	.viewer-stage { grid-template-columns: minmax(0, 1fr); }
+	.viewer-nav { position: absolute; z-index: 4; top: 50%; translate: 0 -50%; }
+	.viewer-nav.prev { left: 8px; }
+	.viewer-nav.next { right: 8px; }
 }
 
 /* >> footer + toast */
@@ -929,7 +1079,7 @@ md-snackbar {
 @media (prefers-reduced-motion: reduce) {
 	html { scroll-behavior: auto; }
 	.blob md-shape,
-	.avatar .halo md-shape { animation: none; }
+	.avatar .halo { animation: none; }
 	md-card.tone:hover,
 	.avatar:hover,
 	.name .ch:hover { transform: none; }
@@ -943,3 +1093,324 @@ md-snackbar {
 	clip: rect(0 0 0 0);
 	white-space: nowrap;
 }
+
+
+/* >> skeleton placeholders: they look like the real cards while the content loads */
+
+.skel {
+	position: relative;
+	overflow: hidden;
+	border-radius: 14px;
+	background: color-mix(in srgb, var(--md-sys-color-on-surface) 9%, transparent);
+}
+
+.skel::after {
+	content: '';
+	position: absolute;
+	inset: 0;
+	transform: translateX(-100%);
+	background: linear-gradient(100deg, transparent 15%, color-mix(in srgb, var(--md-sys-color-on-surface) 13%, transparent) 50%, transparent 85%);
+	animation: shimmer 1.5s linear infinite;
+}
+
+@keyframes shimmer { to { transform: translateX(100%); } }
+
+.skel-card {
+	display: grid;
+	gap: 14px;
+	align-content: start;
+	padding: 24px;
+	border-radius: 32px;
+	background: var(--tone-bg, var(--md-sys-color-surface-container-high));
+	break-inside: avoid;
+	margin: 0 0 20px;
+}
+
+.skel-card.work-skel { padding: 14px 14px 22px; margin: 0; }
+.skel-card.contact-skel { grid-auto-flow: column; grid-template-columns: auto 1fr; align-items: center; gap: 20px; margin: 0; }
+.skel-col { display: grid; gap: 10px; }
+.skel-row { display: flex; align-items: center; gap: 14px; }
+.skel-dot { flex: none; width: 54px; height: 54px; border-radius: 50%; }
+.skel-dot.big { width: 80px; height: 80px; }
+.skel-frame { aspect-ratio: 16 / 9; border-radius: 22px; }
+.skel-line { height: 14px; border-radius: 8px; }
+.skel-line.w40 { width: 40%; }
+.skel-line.w50 { width: 50%; }
+.skel-line.w70 { width: 70%; }
+.skel-line.w90 { width: 90%; }
+
+.skeleton { pointer-events: none; }
+
+.skel-fill {
+	position: absolute;
+	inset: 0;
+	z-index: 1;
+	border-radius: 0;
+	transition: opacity 0.45s var(--effect);
+}
+
+.skel-fill.gone { opacity: 0; pointer-events: none; }
+.skel-fill.gone::after { animation: none; }
+
+.work-card[hidden] { display: none !important; }
+
+/* >> projects: toolbar, layouts, open button */
+
+.work-bar {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 14px 24px;
+	margin: 0 0 22px;
+}
+
+.work-bar .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+
+.work-bar-end {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 12px 20px;
+}
+
+.work-bar-group {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+}
+
+.work-bar .field-label { margin: 0; }
+
+.work-grid.layout-large { grid-template-columns: repeat(auto-fill, minmax(min(100%, 400px), 1fr)); }
+.work-grid.layout-compact { grid-template-columns: repeat(auto-fill, minmax(min(100%, 230px), 1fr)); gap: 14px; }
+.work-grid.layout-list { grid-template-columns: 1fr; gap: 14px; }
+
+.layout-compact .work-card .card-body { padding: 10px 10px 12px; }
+.layout-compact .work-frame { border-radius: 16px; }
+.layout-compact .work-meta { padding: 10px 6px 0; }
+.layout-compact .work-name { font-size: 0.95rem; }
+.layout-compact .work-meta md-chip { display: none; }
+
+.layout-list .work-card .card-body {
+	display: grid;
+	grid-template-columns: minmax(170px, 300px) minmax(0, 1fr);
+	gap: 18px;
+	align-items: center;
+	padding: 12px 20px 12px 12px;
+}
+
+.layout-list .work-meta { padding: 0; }
+.layout-list .work-name { font-size: 1.25rem; white-space: normal; }
+
+@media (max-width: 560px) {
+	.layout-list .work-card .card-body { grid-template-columns: 120px minmax(0, 1fr); gap: 12px; }
+	.layout-list .work-name { font-size: 1rem; }
+	.layout-list .work-meta md-chip { display: none; }
+}
+
+.work-frame .kind {
+	position: absolute;
+	left: 10px;
+	top: 10px;
+	z-index: 3;
+	display: grid;
+	place-items: center;
+	width: 32px;
+	height: 32px;
+	border-radius: 50%;
+	color: #fff;
+	background: color-mix(in srgb, var(--md-sys-color-scrim) 55%, transparent);
+	pointer-events: none;
+}
+
+.work-frame .kind .material-symbols-rounded { font-size: 18px; }
+
+.work-open {
+	position: absolute;
+	inset: 0;
+	z-index: 2;
+	display: grid;
+	place-items: center;
+	padding: 0;
+	border: 0;
+	background: transparent;
+	color: #fff;
+	cursor: pointer;
+}
+
+.work-open .material-symbols-rounded {
+	display: grid;
+	place-items: center;
+	width: 60px;
+	height: 60px;
+	border-radius: 50%;
+	font-size: 32px;
+	background: color-mix(in srgb, var(--md-sys-color-scrim) 50%, transparent);
+	opacity: 0;
+	transform: scale(0.6);
+	transition: transform var(--spring-time) var(--spring), opacity var(--effect-time) var(--effect);
+}
+
+.work-card:hover .work-open .material-symbols-rounded,
+.work-open:focus-visible .material-symbols-rounded { opacity: 1; transform: scale(1); }
+.work-open:focus-visible { outline: 3px solid var(--md-sys-color-primary); outline-offset: -3px; border-radius: inherit; }
+
+/* >> liquid tab indicator */
+
+.nav-pill { position: relative; }
+
+.nav-pill md-button {
+	--md-toolbar-button-container: transparent;
+	--md-toolbar-button-selected-container: transparent;
+	--md-toolbar-button-selected-content: var(--md-sys-color-on-primary-container);
+}
+
+.nav-pill md-button {
+	--md-toolbar-button-content: var(--md-sys-color-on-surface-variant);
+}
+
+.nav-pill md-button.on {
+	--md-toolbar-button-state-color: transparent;
+	--md-toolbar-button-content: var(--md-sys-color-on-primary-container);
+}
+
+.nav-pill md-button-group {
+	position: relative;
+	z-index: 2;
+}
+
+.liquid {
+	position: absolute;
+	inset: 0;
+	z-index: 1;
+	pointer-events: none;
+	contain: layout style;
+}
+
+.liquid .drop {
+	position: absolute;
+	left: 0;
+	top: 0;
+	width: 0;
+	height: 0;
+	border-radius: 999px;
+	background: var(--md-sys-color-primary-container);
+	transition: left var(--spring-time) var(--spring), width var(--spring-time) var(--spring);
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.skel::after { animation: none; }
+}
+
+@media (max-width: 560px) {
+	.work-bar-end { width: 100%; flex-direction: column; align-items: stretch; }
+	.work-bar-group { width: 100%; overflow-x: auto; scrollbar-width: none; }
+	.work-bar-group::-webkit-scrollbar { display: none; }
+	.work-bar-group md-segmented-button { flex: none; }
+}
+
+/* >> work cards are plain elements now (cheap to sort), styled like the md-cards */
+
+.work-card {
+	display: block;
+	border-radius: 32px;
+	background: var(--tone-bg);
+	color: var(--tone-fg);
+	transition: transform var(--spring-time) var(--spring), box-shadow var(--effect-time) var(--effect);
+	content-visibility: auto;
+	contain-intrinsic-size: auto 330px;
+	cursor: pointer;
+}
+
+.work-card:hover { transform: translateY(-4px) scale(1.012); box-shadow: 0 14px 34px color-mix(in srgb, var(--md-sys-color-shadow) 20%, transparent); }
+.work-card:active { transform: scale(0.985); transition-duration: 120ms; }
+
+.layout-compact .work-card { contain-intrinsic-size: auto 200px; border-radius: 26px; }
+.layout-list .work-card { contain-intrinsic-size: auto 150px; }
+
+/* >> segmented controls (plain buttons) */
+
+.work-bar { justify-content: flex-start; }
+
+.seg {
+	display: inline-flex;
+	align-items: stretch;
+	border-radius: 999px;
+	box-shadow: inset 0 0 0 1px var(--md-sys-color-outline);
+	overflow: hidden;
+}
+
+.seg-btn {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	height: 42px;
+	padding: 0 16px;
+	border: 0;
+	border-left: 1px solid var(--md-sys-color-outline);
+	background: transparent;
+	color: var(--md-sys-color-on-surface-variant);
+	font: inherit;
+	font-size: 0.9rem;
+	font-weight: 500;
+	white-space: nowrap;
+	cursor: pointer;
+	transition: background-color var(--effect-time) var(--effect), color var(--effect-time) var(--effect);
+}
+
+.seg-btn:first-child { border-left: 0; padding-left: 18px; }
+.seg-btn:last-child { padding-right: 18px; }
+.seg-btn:hover { background: color-mix(in srgb, var(--md-sys-color-on-surface) 8%, transparent); }
+.seg-btn:focus-visible { outline: 3px solid var(--md-sys-color-primary); outline-offset: -3px; }
+
+.seg-btn.on {
+	background: var(--md-sys-color-secondary-container);
+	color: var(--md-sys-color-on-secondary-container);
+}
+
+.seg-btn .material-symbols-rounded { font-size: 20px; }
+
+@media (max-width: 560px) {
+	.seg-btn { padding: 0 12px; gap: 6px; }
+	.work-bar-group .seg { max-width: 100%; }
+}
+
+/* >> viewer: the loader sits IN FRONT of the video */
+
+.viewer-slide video,
+.viewer-slide img { z-index: 0; }
+.viewer-slide .skel-fill { z-index: 2; }
+.viewer-slide .buffer { z-index: 3; }
+
+/* the contact icons get their own colours: the cookie is dark/bright against its card, the glyph cut out of it. (the surface tone has no usable --tone-fg) */
+.contact-icon { --ic-bg: var(--md-sys-color-primary); --ic-fg: var(--md-sys-color-on-primary); }
+.tone-primary .contact-icon   { --ic-bg: var(--md-sys-color-on-primary-container);   --ic-fg: var(--md-sys-color-primary-container); }
+.tone-secondary .contact-icon { --ic-bg: var(--md-sys-color-on-secondary-container); --ic-fg: var(--md-sys-color-secondary-container); }
+.tone-tertiary .contact-icon  { --ic-bg: var(--md-sys-color-on-tertiary-container);  --ic-fg: var(--md-sys-color-tertiary-container); }
+
+/* >> cursor effects (Site/fx.js + fx.worker.js): two canvases drawn by a worker thread (OffscreenCanvas), so they keep the screen's full refresh rate */
+
+.fx-canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; pointer-events: none; }
+#fx-back { z-index: 0; }
+#fx-top { z-index: 130; }
+
+/* while a dialog is open nothing behind it needs to move */
+html.modal-open .avatar .halo,
+html.modal-open .skel::after { animation-play-state: paused; }
+html.modal-open .fx-canvas { visibility: hidden; }
+
+
+/* the little ring on a card while its media loads: a plain element turned by the compositor */
+.work-frame .buffer .spin {
+	display: block;
+	width: 34px;
+	height: 34px;
+	border-radius: 50%;
+	border: 4px solid color-mix(in srgb, var(--md-sys-color-primary) 28%, transparent);
+	border-top-color: var(--md-sys-color-primary);
+	animation: spin-ring 0.8s linear infinite;
+}
+
+.work-frame .buffer.done .spin { animation: none; }
+
+@keyframes spin-ring { to { transform: rotate(360deg); } }

@@ -4,8 +4,7 @@ account_circle
 add
 alternate_email
 animation
-announcement
-architecture
+apps
 archive
 arrow_back
 arrow_downward
@@ -17,14 +16,11 @@ arrow_right
 arrow_upward
 article
 assignment
-assistant_photo
 attach_file
 attach_money
 auto_awesome
 auto_fix_high
 badge
-bedtime
-bluetooth
 bolt
 book
 bookmark
@@ -95,6 +91,7 @@ directions_car
 directions_car_filled
 directions_walk
 done
+done_all
 download
 drafts
 draw
@@ -157,6 +154,7 @@ home
 home_filled
 horizontal_rule
 hotel
+hourglass_empty
 html
 https
 image
@@ -171,6 +169,8 @@ integration_instructions
 key
 keyboard
 keyboard_arrow_down
+keyboard_arrow_left
+keyboard_arrow_right
 keyboard_arrow_up
 keyboard_voice
 label
@@ -214,6 +214,7 @@ north_east
 notifications
 notifications_none
 offline_pin
+open_in_full
 open_in_new
 outlined_flag
 palette
@@ -281,6 +282,7 @@ skip_previous
 smart_button
 smart_display
 sms_failed
+sort
 sort_by_alpha
 speed
 sports_esports
@@ -296,6 +298,7 @@ stop
 store
 style
 support_agent
+swap_vert
 switch
 tab
 tabs
@@ -328,7 +331,11 @@ verified
 videocam
 view_agenda
 view_carousel
+view_comfy
+view_compact
 view_in_ar
+view_list
+view_module
 visibility
 visibility_off
 volume_off
@@ -345,3 +352,4 @@ wifi
 work
 work_outline
 workspace_premium
+zoom_in

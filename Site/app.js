@@ -49,6 +49,8 @@ const ICONS = {
 	link: 'M3.9 12c0-1.71 1.39-3.1 3.1-3.1h4V7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h4v-1.9H7c-1.71 0-3.1-1.39-3.1-3.1zM8 13h8v-2H8v2zm9-6h-4v1.9h4c1.71 0 3.1 1.39 3.1 3.1s-1.39 3.1-3.1 3.1h-4V17h4c2.76 0 5-2.24 5-5s-2.24-5-5-5z',
 };
 
+// the roblox logo: a tilted square with a square hole.
+ICONS.roblox = 'M4.52 1.7 22.3 4.52 19.48 22.3 1.7 19.48ZM9.51 8.57 8.57 14.49 14.49 15.43 15.43 9.51Z';
 ICONS.twitter = ICONS.x;
 
 const SEED_PRESETS = [
@@ -68,6 +70,11 @@ let tabList = [];
 let theme = {};
 let activeId = null;
 const loadedTabs = new Set();
+const tabPromises = new Map();
+
+// everything is fetched while the boot splash is up, so every tab opens instantly.
+const data = { pages: new Map(), reviews: null, work: null, contacts: null };
+const WORK_STORE = 'portfolio-work-view-v1';
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
@@ -161,13 +168,20 @@ function cssVar(name) {
 	return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 }
 
-function spring() {
-	const easing = cssVar('--md-sys-motion-spatial-medium-easing');
+// read once and remembered: getComputedStyle forces a style recalculation, and this used to run on every tab switch.
+let springCache = null;
 
-	return {
-		easing: easing && CSS.supports('animation-timing-function', easing) ? easing : 'cubic-bezier(0.2, 0, 0, 1)',
-		duration: parseFloat(cssVar('--md-sys-motion-spatial-medium-duration')) || 500,
-	};
+function spring() {
+	if (!springCache) {
+		const easing = cssVar('--md-sys-motion-spatial-medium-easing');
+
+		springCache = {
+			easing: easing && CSS.supports('animation-timing-function', easing) ? easing : 'cubic-bezier(0.2, 0, 0, 1)',
+			duration: parseFloat(cssVar('--md-sys-motion-spatial-medium-duration')) || 500,
+		};
+	}
+
+	return springCache;
 }
 
 // makes the elements pop in one after another with the theme's spring.
@@ -178,7 +192,21 @@ function springIn(nodes, { from = 28, step = 55, max = 12 } = {}) {
 
 	const { easing, duration } = spring();
 
-	[...nodes].forEach((node, index) => {
+	// all the reads first, then all the writes: one layout, never one per card.
+	const list = [...nodes];
+	const boxes = list.map(node => node.getBoundingClientRect());
+	const limit = window.innerHeight * 1.25;
+	let shown = 0;
+
+	list.forEach((node, at) => {
+		const box = boxes[at];
+
+		if (node.hidden || !box.width || box.top > limit || box.bottom < -120) {
+			return;
+		}
+
+		const index = shown++;
+
 		node.animate(
 			[
 				{ opacity: 0, transform: `translateY(${from}px) scale(0.92)` },
@@ -195,6 +223,36 @@ function loader(size = 'large', label = 'Loading') {
 
 function loadingBlock(text) {
 	return make('div', { class: 'loading' }, [loader(72), make('div', { text })]);
+}
+
+// shimmering stand-ins that look like the real cards. shown while something is still loading.
+function skel(className, children = []) {
+	return make('div', { class: `skel ${className}`, 'aria-hidden': 'true' }, [].concat(children));
+}
+
+function skeletonCard(kind, index = 0) {
+	const tone = TONES[index % TONES.length];
+
+	if (kind === 'work') {
+		return make('div', { class: 'skel-card work-skel tone-surface' }, [skel('skel-frame'), skel('skel-line w70')]);
+	}
+
+	if (kind === 'contact') {
+		return make('div', { class: `skel-card contact-skel tone-${tone}` }, [skel('skel-dot big'), make('div', { class: 'skel-col' }, [skel('skel-line w70'), skel('skel-line w40')])]);
+	}
+
+	return make('div', { class: `skel-card tone-${tone}` }, [
+		make('div', { class: 'skel-row' }, [skel('skel-dot'), skel('skel-line w50')]),
+		skel('skel-line'),
+		skel('skel-line w90'),
+		skel('skel-line w70'),
+	]);
+}
+
+function skeletonGrid(kind, count) {
+	const layout = { work: 'work-grid', review: 'review-cols', contact: 'contact-grid', page: 'bento' }[kind] || 'bento';
+
+	return make('div', { class: `${layout} skeleton`, 'aria-hidden': 'true' }, Array.from({ length: count }, (_, index) => skeletonCard(kind, index)));
 }
 
 function shapeIcon(icon, shape = '6-sided-cookie') {
@@ -251,6 +309,7 @@ let prefs = loadPrefs();
 
 function applyTheme() {
 	theme = { ...configTheme(), ...prefs };
+	springCache = null;
 
 	const dark = theme.colorMode === 'dark' || (theme.colorMode === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches);
 
@@ -267,6 +326,51 @@ function applyTheme() {
 
 	if (surface) {
 		$('meta[name="theme-color"]')?.setAttribute('content', surface);
+	}
+
+	rememberBootColors(dark);
+	fxRef?.refresh();
+}
+
+let fxRef = null;
+
+// the splash of the NEXT visit starts with these colours (index.html reads them before anything else loads).
+function rememberBootColors(dark) {
+	const get = name => cssVar(`--md-sys-color-${name}`);
+	const colors = {
+		surface: get('surface'),
+		on: get('on-surface'),
+		onv: get('on-surface-variant'),
+		primary: get('primary'),
+		container: get('primary-container'),
+		onc: get('on-primary-container'),
+		tertiary: get('tertiary'),
+	};
+
+	if (!colors.surface) {
+		return;
+	}
+
+	let cache = {};
+
+	try {
+		cache = JSON.parse(localStorage.getItem('portfolio-boot-v1')) || {};
+	} catch (error) {
+		cache = {};
+	}
+
+	cache[dark ? 'dark' : 'light'] = colors;
+	cache.seed = theme.seedColor;
+	cache.name = site.name || cache.name;
+
+	try {
+		localStorage.setItem('portfolio-boot-v1', JSON.stringify(cache));
+	} catch (error) {
+		//// storage can be blocked
+	}
+
+	for (const [name, value] of Object.entries(colors)) {
+		document.documentElement.style.setProperty(`--b-${name}`, value);
 	}
 }
 
@@ -323,90 +427,59 @@ function changeTheme(patch, origin) {
 }
 
 // >> background shapes
-
-const BLOBS = [
-	{ shape: 'sunny', color: 'primary-container', size: 'clamp(220px, 34vw, 420px)', x: '-6%', y: '-4%', depth: 26, time: 80, opacity: 0.55 },
-	{ shape: 'flower', color: 'tertiary-container', size: 'clamp(160px, 24vw, 300px)', x: '82%', y: '8%', depth: -34, time: 64, opacity: 0.6 },
-	{ shape: '9-sided-cookie', color: 'secondary-container', size: 'clamp(200px, 30vw, 380px)', x: '72%', y: '62%', depth: 22, time: 90, opacity: 0.5 },
-	{ shape: 'soft-burst', color: 'primary-container', size: 'clamp(120px, 16vw, 200px)', x: '6%', y: '70%', depth: -42, time: 54, opacity: 0.55 },
-	{ shape: 'puffy', color: 'tertiary-container', size: 'clamp(90px, 12vw, 150px)', x: '44%', y: '88%', depth: 30, time: 72, opacity: 0.5 },
-];
+// the big soft shapes behind the page are drawn by the fx worker (Site/fx.worker.js), together with their slow turn and the
+// pointer parallax: no elements, nothing to restyle. #backdrop stays as an empty fixed layer.
 
 function buildBackdrop() {
-	const backdrop = $('#backdrop');
-	backdrop.innerHTML = '';
-
-	if (!theme.shapes) {
-		return;
-	}
-
-	for (const blob of BLOBS) {
-		backdrop.append(make('div', {
-			class: 'blob',
-			style: `--s:${blob.size};--x:${blob.x};--y:${blob.y};--d:${blob.depth};--t:${blob.time}s;--o:${blob.opacity}`,
-		}, [make('md-shape', { name: blob.shape, color: `var(--md-sys-color-${blob.color})` })]));
-	}
-
-	if (reducedMotion.matches) {
-		return;
-	}
-
-	// the shapes follow the pointer, springing after it.
-	const target = { x: 0, y: 0 };
-	const current = { x: 0, y: 0 };
-	let running = false;
-
-	const tick = () => {
-		current.x += (target.x - current.x) * 0.06;
-		current.y += (target.y - current.y) * 0.06;
-		backdrop.style.setProperty('--px', current.x.toFixed(3));
-		backdrop.style.setProperty('--py', current.y.toFixed(3));
-
-		if (Math.abs(target.x - current.x) > 0.002 || Math.abs(target.y - current.y) > 0.002) {
-			requestAnimationFrame(tick);
-		} else {
-			running = false;
-		}
-	};
-
-	window.addEventListener('pointermove', event => {
-		target.x = event.clientX / window.innerWidth - 0.5;
-		target.y = event.clientY / window.innerHeight - 0.5;
-
-		if (!running) {
-			running = true;
-			requestAnimationFrame(tick);
-		}
-	}, { passive: true });
+	$('#backdrop').innerHTML = '';
 }
 
 // >> confetti
 
-// a burst of little shapes. used for the avatar and the theme picker.
+// a burst of little shapes. used for the avatar, the name, the copy buttons and the theme picker.
+// they are plain elements with a clip-path (not md-shape web components: those are far too heavy to create in a burst).
+const BURST_CLIPS = [[9, 0.09], [5, 0.3], [4, 0.36], [12, 0.16], [6, 0.14], [7, 0.22]].map(([sides, depth]) => {
+	const points = [];
+
+	for (let i = 0; i < 40; i++) {
+		const angle = (i / 40) * Math.PI * 2;
+		const radius = (1 + depth * Math.cos(sides * angle)) / (1 + depth);
+		points.push(`${(50 + Math.cos(angle) * radius * 50).toFixed(1)}% ${(50 + Math.sin(angle) * radius * 50).toFixed(1)}%`);
+	}
+
+	return `polygon(${points.join(',')})`;
+});
+
 function burst(x, y, count = 10) {
 	if (reducedMotion.matches) {
 		return;
 	}
 
 	const colors = ['primary', 'secondary', 'tertiary', 'primary-container', 'tertiary-container'];
+	const pieces = document.createDocumentFragment();
+	const flights = [];
 
 	for (let i = 0; i < count; i++) {
-		const size = 14 + Math.random() * 20;
-		const piece = make('md-shape', {
-			name: CONFETTI_SHAPES[i % CONFETTI_SHAPES.length],
-			color: `var(--md-sys-color-${colors[i % colors.length]})`,
-			style: `position:fixed;left:${x - size / 2}px;top:${y - size / 2}px;width:${size}px;height:${size}px;z-index:150;pointer-events:none`,
+		const size = 14 + Math.random() * 18;
+		const piece = make('i', {
+			style: `position:fixed;left:${x - size / 2}px;top:${y - size / 2}px;width:${size}px;height:${size}px;z-index:150;pointer-events:none;background:var(--md-sys-color-${colors[i % colors.length]});clip-path:${BURST_CLIPS[i % BURST_CLIPS.length]};will-change:transform,opacity`,
 		});
 
-		document.body.append(piece);
+		pieces.append(piece);
 
 		const angle = (Math.PI * 2 * i) / count + Math.random() * 0.6;
 		const distance = 70 + Math.random() * 110;
+		flights.push([piece, angle, distance]);
+	}
+
+	document.body.append(pieces);
+
+	for (const [piece, angle, distance] of flights) {
 		const animation = piece.animate(
 			[
-				{ transform: 'translate(0, 0) scale(0.2) rotate(0deg)', opacity: 1 },
-				{ transform: `translate(${Math.cos(angle) * distance * 0.7}px, ${Math.sin(angle) * distance * 0.7}px) scale(1.15) rotate(${Math.random() * 200 - 100}deg)`, opacity: 1, offset: 0.55 },
-				{ transform: `translate(${Math.cos(angle) * distance}px, ${Math.sin(angle) * distance + 30}px) scale(0.3) rotate(${Math.random() * 360 - 180}deg)`, opacity: 0 },
+				{ transform: 'translate3d(0, 0, 0) scale(0.2) rotate(0deg)', opacity: 1 },
+				{ transform: `translate3d(${Math.cos(angle) * distance * 0.7}px, ${Math.sin(angle) * distance * 0.7}px, 0) scale(1.15) rotate(${Math.random() * 200 - 100}deg)`, opacity: 1, offset: 0.55 },
+				{ transform: `translate3d(${Math.cos(angle) * distance}px, ${Math.sin(angle) * distance + 30}px, 0) scale(0.3) rotate(${Math.random() * 360 - 180}deg)`, opacity: 0 },
 			],
 			{ duration: 750 + Math.random() * 400, easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)', fill: 'forwards' }
 		);
@@ -435,20 +508,44 @@ function renderHeader() {
 
 		const avatar = make('button', { class: 'avatar', type: 'button', 'aria-label': `${name}: change the shape` }, [halo, face]);
 
-		avatar.addEventListener('click', event => {
+		avatar.addEventListener('click', () => {
 			faceIndex = (faceIndex + 1) % FACE_SHAPES.length;
-			face.firstElementChild.setAttribute('name', FACE_SHAPES[faceIndex]);
-			halo.firstElementChild.setAttribute('name', FACE_SHAPES[(faceIndex + 4) % FACE_SHAPES.length]);
 
-			if (!reducedMotion.matches) {
-				const { easing, duration } = spring();
-				avatar.animate(
-					[{ transform: 'scale(1) rotate(0)' }, { transform: 'scale(0.78) rotate(-14deg)', offset: 0.25 }, { transform: 'scale(1) rotate(0)' }],
-					{ duration: duration + 200, easing }
-				);
+			const faceShape = face.firstElementChild;
+			const haloShape = halo.firstElementChild;
+			const box = avatar.getBoundingClientRect();
+
+			if (reducedMotion.matches) {
+				faceShape.setAttribute('name', FACE_SHAPES[faceIndex]);
+				haloShape.setAttribute('name', FACE_SHAPES[(faceIndex + 4) % FACE_SHAPES.length]);
+				burst(box.left + box.width / 2, box.top + box.height / 2);
+				return;
 			}
 
-			const box = avatar.getBoundingClientRect();
+			const { easing, duration } = spring();
+
+			// the old shape melts away on top while the new one springs in underneath. only the inner layers are animated, so nothing fights the hover tilt of the button (that was the snap).
+			const ghost = face.cloneNode(true);
+			ghost.classList.add('ghost');
+			ghost.setAttribute('aria-hidden', 'true');
+			avatar.append(ghost);
+			ghost.animate(
+				[{ opacity: 1, transform: 'scale(1) rotate(0deg)' }, { opacity: 0, transform: 'scale(1.16) rotate(10deg)' }],
+				{ duration: 360, easing: 'cubic-bezier(0.2, 0, 0, 1)', fill: 'forwards' }
+			).onfinish = () => ghost.remove();
+
+			faceShape.setAttribute('name', FACE_SHAPES[faceIndex]);
+			haloShape.setAttribute('name', FACE_SHAPES[(faceIndex + 4) % FACE_SHAPES.length]);
+
+			face.animate(
+				[{ opacity: 0.2, transform: 'scale(0.78) rotate(-12deg)' }, { opacity: 1, transform: 'scale(1.05) rotate(3deg)', offset: 0.55 }, { opacity: 1, transform: 'scale(1) rotate(0deg)' }],
+				{ duration: duration + 260, easing }
+			);
+			halo.animate(
+				[{ transform: 'scale(0.9) rotate(-18deg)' }, { transform: 'scale(1.1) rotate(8deg)', offset: 0.5 }, { transform: 'scale(1) rotate(0deg)' }],
+				{ duration: duration + 320, easing }
+			);
+
 			burst(box.left + box.width / 2, box.top + box.height / 2);
 		});
 
@@ -459,6 +556,41 @@ function renderHeader() {
 
 	[...name].forEach(character => {
 		title.append(make('span', { class: 'ch', 'aria-hidden': 'true', text: character }));
+	});
+
+	// click a letter: it squishes, the wave runs through the neighbours, and little shapes pop out.
+	title.addEventListener('click', event => {
+		const letter = event.target.closest('.ch');
+
+		if (!letter) {
+			return;
+		}
+
+		const letters = [...title.children];
+		const origin = letters.indexOf(letter);
+
+		burst(event.clientX, event.clientY, 9);
+
+		if (reducedMotion.matches) {
+			return;
+		}
+
+		const { easing, duration } = spring();
+
+		letters.forEach((node, index) => {
+			const distance = Math.abs(index - origin);
+			const tilt = index % 2 ? 7 : -7;
+
+			node.animate(
+				[
+					{ transform: 'none' },
+					{ transform: `translateY(-${Math.max(26 - distance * 5, 6)}%) scale(${1.28 - distance * 0.04}, 0.8) rotate(${tilt}deg)`, color: 'var(--md-sys-color-primary)', offset: 0.35 },
+					{ transform: 'translateY(4%) scale(0.94, 1.1)', offset: 0.65 },
+					{ transform: 'none' },
+				],
+				{ duration: duration + 260, delay: distance * 45, easing }
+			);
+		});
 	});
 
 	header.append(title);
@@ -512,17 +644,30 @@ function buildNav() {
 		return;
 	}
 
-	const group = make('md-button-group', { variant: 'connected', selection: 'single', 'aria-label': 'Sections' });
+	// no `selection="single"`: the group's own selection logic fights with the liquid indicator (and re-renders every button on each switch).
+	const group = make('md-button-group', { variant: 'connected', role: 'group', 'aria-label': 'Sections' });
 
 	tabList.forEach(tab => {
-		group.append(make('md-button', { label: tab.label || tab.id, icon: tabIcon(tab), 'data-tab': tab.id }));
+		const button = make('md-button', { label: tab.label || tab.id, icon: tabIcon(tab), 'data-tab': tab.id });
+
+		button.addEventListener('click', () => {
+			if (tab.id !== activeId) {
+				switchTab(tab.id);
+			}
+		});
+
+		group.append(button);
 	});
 
-	group.addEventListener('selection-change', event => {
-		switchTab(tabList[event.detail.index].id);
-	});
+	// the liquid: a jelly blob that stretches across to the selected tab.
+	const liquid = make('div', { class: 'liquid', 'aria-hidden': 'true' }, [make('i', { class: 'drop' })]);
 
-	pill.append(group);
+	pill.append(liquid, group);
+	liquidState.pill = pill;
+	liquidState.group = group;
+	liquidState.drop = liquid.firstElementChild;
+	liquidState.index = null;
+	new ResizeObserver(() => settleLiquid()).observe(group);
 
 	const items = tabList.map(tab => ({ icon: tabIcon(tab), label: tab.label || tab.id }));
 	const navigation = make('md-navigation-bar', { items: JSON.stringify(items), selected: '0', 'aria-label': 'Sections' });
@@ -545,6 +690,65 @@ function buildNav() {
 	}, { rootMargin: '-16px 0px 0px 0px' }).observe(sentinel);
 }
 
+// >> tab indicator
+// one pill under the selected tab. it just slides: left / width are CSS transitions with the theme's spring, so the browser does
+// the animation, a click in the middle of a slide simply retargets it, and there is nothing to simulate in JavaScript.
+
+const liquidState = { pill: null, group: null, drop: null, index: null };
+
+function liquidRect(index) {
+	const { pill, group } = liquidState;
+	const button = group?.children[index];
+
+	if (!button) {
+		return null;
+	}
+
+	const base = pill.getBoundingClientRect();
+	const box = button.getBoundingClientRect();
+
+	if (!box.width) {
+		return null;
+	}
+
+	return { l: box.left - base.left + pill.scrollLeft, w: box.width, y: box.top - base.top, h: box.height };
+}
+
+function placeLiquid(index, animate) {
+	const { drop } = liquidState;
+	const rect = liquidRect(index);
+
+	if (!drop || !rect) {
+		return;
+	}
+
+	if (!animate) {
+		drop.style.transition = 'none';
+	}
+
+	drop.style.left = `${rect.l}px`;
+	drop.style.width = `${rect.w}px`;
+	drop.style.top = `${rect.y}px`;
+	drop.style.height = `${rect.h}px`;
+
+	if (!animate) {
+		void drop.offsetWidth;
+		drop.style.transition = '';
+	}
+}
+
+// puts the pill exactly under the tab, no motion (first draw, resize, fonts changing).
+function settleLiquid() {
+	if (liquidState.index !== null) {
+		placeLiquid(liquidState.index, false);
+	}
+}
+
+function moveLiquid(from, to) {
+	liquidState.index = to;
+	placeLiquid(to, from !== null && !reducedMotion.matches);
+}
+
 function buildPanels() {
 	const panels = $('#panels');
 	panels.innerHTML = '';
@@ -558,12 +762,23 @@ function syncNav(index) {
 	const group = $('#nav-pill md-button-group');
 	const navigation = $('#nav-bar md-navigation-bar');
 
+	// md-button's own `selected` re-renders its shape (10-15 ms EACH), so the lit-up look is a class + a colour variable instead.
 	group?.querySelectorAll('md-button').forEach((button, i) => {
-		button.toggleAttribute('selected', i === index);
+		const on = i === index;
+
+		if (button.classList.contains('on') !== on) {
+			button.classList.toggle('on', on);
+		}
+
+		button.setAttribute('aria-current', on ? 'page' : 'false');
 	});
 
 	if (navigation && navigation.getAttribute('selected') !== String(index)) {
 		navigation.setAttribute('selected', String(index));
+	}
+
+	if (liquidState.drop && liquidState.index !== index) {
+		moveLiquid(liquidState.index, index);
 	}
 }
 
@@ -578,18 +793,24 @@ function switchTab(tabId, updateHash = true) {
 	const first = activeId === null;
 	activeId = tabId;
 
+	// 1. everything that READS the layout happens first, while it is still clean (reading it after the panels change would make
+	//    the browser lay out the whole new page right here, inside the click).
+	const navTop = first ? 0 : $('#nav').getBoundingClientRect().top + window.scrollY - 14;
+	syncNav(index);
+
+	// 2. then the writes
+	if (!first && window.scrollY > navTop) {
+		window.scrollTo({ top: navTop, behavior: 'auto' });
+	}
+
 	document.querySelectorAll('.panel').forEach(panel => {
 		panel.classList.toggle('active', panel.id === `tab-${tabId}`);
 	});
 
-	syncNav(index);
-
 	const panel = $(`#tab-${tabId}`);
 	const fresh = loadTab(tabList[index], panel);
 
-	if (!fresh && !first) {
-		springIn(panel.querySelectorAll('[data-pop]'), { from: 22, step: 40, max: 10 });
-	}
+	wantMedia(tabList[index].type);
 
 	if (updateHash) {
 		const hash = hashFor(tabList[index], index);
@@ -597,14 +818,6 @@ function switchTab(tabId, updateHash = true) {
 
 		if (window.location.hash !== newHash) {
 			history.pushState(null, '', `${window.location.pathname}${window.location.search}${newHash}`);
-		}
-	}
-
-	if (!first) {
-		const top = $('#nav').getBoundingClientRect().top + window.scrollY - 14;
-
-		if (window.scrollY > top) {
-			window.scrollTo({ top, behavior: reducedMotion.matches ? 'auto' : 'smooth' });
 		}
 	}
 }
@@ -634,7 +847,7 @@ function loadTab(tab, panel) {
 
 	const loaders = { page: loadPage, work: loadWork, reviews: loadReviews, contact: loadContact };
 
-	(loaders[tab.type] || loadPage)(tab, body, panel);
+	tabPromises.set(tab.id, Promise.resolve((loaders[tab.type] || loadPage)(tab, body, panel)).catch(error => console.error(error)));
 
 	return true;
 }
@@ -672,10 +885,14 @@ function sectionContent(section) {
 
 // renders a text page from Config/pages/<id>.json.
 async function loadPage(tab, body, panel) {
-	body.append(loadingBlock('Loading'));
+	let page = data.pages.get(tab.id);
 
-	const page = await fetchJson(`${CONFIG_DIR}/pages/${tab.id}.json`, null);
-	body.innerHTML = '';
+	if (page === undefined) {
+		body.append(skeletonGrid('page', 4));
+		page = await fetchJson(`${CONFIG_DIR}/pages/${tab.id}.json`, null);
+		data.pages.set(tab.id, page);
+		body.innerHTML = '';
+	}
 
 	if (!page || !(page.sections || []).length) {
 		body.append(make('div', { class: 'empty', text: 'Nothing here yet.' }));
@@ -785,111 +1002,511 @@ function formatDuration(seconds) {
 	return `${minutes}:${String(total % 60).padStart(2, '0')}`;
 }
 
-// a loading indicator that covers a video / image until it is ready. created on demand so that a finished one stops animating.
+// >> background loading
+// every picture and video is loaded in the background, a few at a time ("lanes"), so they are ready before they are opened.
+
+const LANES = 4;
+const mediaQueue = [];
+let activeLanes = 0;
+
+function lowData() {
+	const connection = navigator.connection;
+
+	return Boolean(connection && (connection.saveData || /(^|-)2g$/.test(connection.effectiveType || '')));
+}
+
+// the media worker (Site/media.worker.js) shrinks pictures and video frames off the main thread. one call = one message.
+let mediaWorker = null;
+let mediaCalls = 0;
+const mediaWaiting = new Map();
+
+function mediaCall(message, transfer = []) {
+	return new Promise((resolve, reject) => {
+		try {
+			if (!mediaWorker) {
+				mediaWorker = new Worker(new URL('./media.worker.js', import.meta.url));
+				mediaWorker.onmessage = event => {
+					const call = mediaWaiting.get(event.data.id);
+					mediaWaiting.delete(event.data.id);
+
+					if (call) {
+						event.data.blob ? call.resolve(event.data.blob) : call.reject(new Error(event.data.error));
+					}
+				};
+			}
+
+			const id = ++mediaCalls;
+			mediaWaiting.set(id, { resolve, reject });
+			// (a worker resolves a relative address against ITS OWN folder, so the page's absolute address is sent)
+			mediaWorker.postMessage({ ...message, id, url: message.url && new URL(message.url, document.baseURI).href }, transfer);
+		} catch (error) {
+			reject(error);
+		}
+	});
+}
+
+function queueMedia(job, priority = 0) {
+	mediaQueue.push({ job, priority });
+	mediaQueue.sort((a, b) => b.priority - a.priority);
+	pumpMedia();
+}
+
+function pumpMedia() {
+	while (activeLanes < LANES && mediaQueue.length) {
+		const { job } = mediaQueue.shift();
+		activeLanes++;
+
+		Promise.resolve().then(job).catch(() => {}).finally(() => {
+			activeLanes--;
+			pumpMedia();
+		});
+	}
+}
+
+// a tab's media only starts downloading when that tab is opened for the first time.
+const lazyMedia = new Map();
+
+function lazyFor(type) {
+	if (!lazyMedia.has(type)) {
+		lazyMedia.set(type, { jobs: null, wanted: false, started: false });
+	}
+
+	return lazyMedia.get(type);
+}
+
+function pumpLazy(state) {
+	if (state.wanted && state.jobs && !state.started) {
+		state.started = true;
+		state.jobs.forEach(job => queueMedia(job, 1));
+	}
+}
+
+function setLazyJobs(type, jobs) {
+	const state = lazyFor(type);
+	state.jobs = jobs;
+	pumpLazy(state);
+}
+
+function wantMedia(type) {
+	const state = lazyFor(type);
+	state.wanted = true;
+	pumpLazy(state);
+}
+
+// a video that is not playing keeps NOTHING in memory: no decoder, no buffered data (a poster picture stands in for it)
+function releaseVideo(video) {
+	if (video.getAttribute('src')) {
+		video.pause();
+		video.removeAttribute('src');
+		video.load();
+	}
+}
+
+// >> work
+
+const WORK_SORTS = [['default', 'Default', 'sort'], ['az', 'A–Z', 'sort_by_alpha'], ['za', 'Z–A', 'swap_vert'], ['type', 'Type', 'movie']];
+const WORK_LAYOUTS = [['large', 'Large', 'grid_view'], ['compact', 'Compact', 'apps'], ['list', 'List', 'view_list']];
+const WORK_FILTERS = [['all', 'All'], ['video', 'Videos'], ['image', 'Images']];
+
+const workState = { visible: [] };
+
+// the visitor's last choice is remembered.
+const workView = (() => {
+	let saved = {};
+
+	try {
+		saved = JSON.parse(localStorage.getItem(WORK_STORE)) || {};
+	} catch (error) {
+		saved = {};
+	}
+
+	return {
+		filter: WORK_FILTERS.some(([value]) => value === saved.filter) ? saved.filter : 'all',
+		sort: WORK_SORTS.some(([value]) => value === saved.sort) ? saved.sort : 'default',
+		layout: WORK_LAYOUTS.some(([value]) => value === saved.layout) ? saved.layout : 'large',
+	};
+})();
+
+function saveWorkView() {
+	try {
+		localStorage.setItem(WORK_STORE, JSON.stringify(workView));
+	} catch (error) {
+		//// storage can be blocked. the choice just isn't remembered.
+	}
+}
+
+// a shimmering cover that sits on a video / picture until it is ready, with the loader on top.
 function bufferOverlay(frame) {
-	let overlay = null;
+	const cover = make('div', { class: 'skel skel-fill', 'aria-hidden': 'true' });
+	// a plain css ring (36 animated web components made everything lag while the media loaded)
+	const spinner = make('div', { class: 'buffer', 'aria-hidden': 'true' }, [make('i', { class: 'spin' })]);
+	frame.append(cover, spinner);
 
 	return {
 		show() {
-			if (!overlay) {
-				overlay = make('div', { class: 'buffer' }, [loader(64)]);
-				frame.append(overlay);
+			if (!spinner.isConnected) {
+				frame.append(spinner);
 			}
+
+			spinner.classList.remove('done');
 		},
 		hide() {
-			if (overlay) {
-				const done = overlay;
-				overlay = null;
-				done.classList.add('done');
-				setTimeout(() => done.remove(), 350);
-			}
+			cover.classList.add('gone');
+			spinner.classList.add('done');
+
+			// nothing animates behind a finished card
+			setTimeout(() => {
+				if (spinner.classList.contains('done')) {
+					spinner.remove();
+				}
+			}, 500);
+			setTimeout(() => cover.classList.contains('gone') && cover.remove(), 700);
 		},
 	};
 }
 
-// creates a work item from an image or a video. videos only start loading when they come near the screen.
-function createWorkItem(file, observer) {
+// creates a work item from an image or a video. the media itself is loaded later, by the background lanes.
+function createWorkItem(file, index) {
 	const lowerName = file.name.toLowerCase();
-	const isVideo = VIDEO_EXTENSIONS.some(type => lowerName.endsWith(type));
-	const isImage = IMAGE_EXTENSIONS.some(type => lowerName.endsWith(type));
+	const kind = VIDEO_EXTENSIONS.some(type => lowerName.endsWith(type)) ? 'video' : IMAGE_EXTENSIONS.some(type => lowerName.endsWith(type)) ? 'image' : null;
 
-	if (!isVideo && !isImage) {
+	if (!kind) {
 		return null;
 	}
 
+	const title = file.title || fileTitle(file.name);
 	const frame = make('div', { class: 'work-frame' });
 	const buffer = bufferOverlay(frame);
-	const meta = make('div', { class: 'work-meta' }, [make('h3', { class: 'work-name', text: file.title || fileTitle(file.name), title: file.title || fileTitle(file.name) })]);
-	buffer.show();
+	const meta = make('div', { class: 'work-meta' }, [make('h3', { class: 'work-name', text: title, title })]);
+	const item = { file, index, kind, title, url: file.url, duration: 0, ready: false };
+	const done = () => {
+		item.ready = true;
+		buffer.hide();
+	};
 
-	if (isVideo) {
-		const video = make('video', { controls: true, muted: true, playsinline: true, preload: 'none', 'aria-label': file.title || fileTitle(file.name) });
-		video.dataset.src = file.url;
+	if (kind === 'video') {
+		const video = make('video', { muted: true, loop: true, playsinline: true, preload: 'none', 'aria-hidden': 'true', tabindex: '-1' });
+		video.muted = true;
 		video.addEventListener('loadedmetadata', () => {
-			meta.append(make('md-chip', { variant: 'assist', icon: 'play_arrow', label: formatDuration(video.duration) }));
-		}, { once: true });
-		video.addEventListener('loadeddata', () => buffer.hide());
-		video.addEventListener('canplay', () => buffer.hide());
-		video.addEventListener('waiting', () => buffer.show());
-		video.addEventListener('playing', () => buffer.hide());
-		video.addEventListener('error', () => {
-			buffer.hide();
-			frame.append(make('div', { class: 'buffer', html: '<span class="material-symbols-rounded" style="font-size:40px;color:var(--md-sys-color-error)">error</span>' }));
+			if (!item.duration) {
+				item.duration = video.duration;
+				meta.append(make('md-chip', { variant: 'assist', icon: 'play_arrow', label: formatDuration(video.duration) }));
+			}
 		});
+		video.addEventListener('playing', () => buffer.hide());
+		video.addEventListener('waiting', () => buffer.show());
+		video.addEventListener('error', () => {
+			if (video.getAttribute('src')) {
+				done();
+				frame.append(make('div', { class: 'buffer', html: '<span class="material-symbols-rounded" style="font-size:40px;color:var(--md-sys-color-error)">error</span>' }));
+			}
+		});
+
 		frame.prepend(video);
-		observer.observe(video);
+		item.video = video;
+
+		// the card's picture: only the start of the file is read, one frame is taken, shrunk by the worker into a small poster, and the
+		// video is released again. so 19 videos cost 19 small pictures, not 19 decoders and their buffers.
+		item.load = () => new Promise(resolve => {
+			const finish = () => {
+				clearTimeout(timer);
+				releaseVideo(video);
+				done();
+				resolve();
+			};
+			const timer = setTimeout(finish, 25000);
+
+			video.addEventListener('loadeddata', async () => {
+				try {
+					const bitmap = await createImageBitmap(video);
+					video.poster = URL.createObjectURL(await mediaCall({ type: 'frame', bitmap, width: 800 }, [bitmap]));
+				} catch (error) {
+					//// no poster: the card just stays dark until it is hovered
+				}
+
+				finish();
+			}, { once: true });
+			video.addEventListener('error', finish, { once: true });
+			video.preload = 'metadata';
+			video.src = `${file.url}#t=0.001`;
+		});
 	} else {
-		const image = make('img', { src: file.url, alt: file.title || fileTitle(file.name), loading: 'lazy' });
-		image.addEventListener('load', () => buffer.hide());
-		image.addEventListener('error', () => buffer.hide());
+		const image = make('img', { alt: title, decoding: 'async', draggable: 'false' });
+		image.addEventListener('load', done);
+		image.addEventListener('error', done);
 		frame.prepend(image);
 		meta.append(make('md-chip', { variant: 'assist', icon: 'image', label: 'Image' }));
+
+		// the card shows a small copy (made by the worker): the full picture is only fetched when it is opened in the viewer.
+		item.load = async () => {
+			let source = file.url;
+
+			try {
+				source = URL.createObjectURL(await mediaCall({ type: 'thumb', url: file.url, width: 800 }));
+			} catch (error) {
+				//// the worker could not make it: the picture loads the normal way
+			}
+
+			await new Promise(resolve => {
+				image.addEventListener('load', resolve, { once: true });
+				image.addEventListener('error', resolve, { once: true });
+				image.src = source;
+			});
+		};
 	}
 
-	return make('md-card', { class: 'tone work-card tone-surface', variant: 'filled', 'data-pop': true }, [
+	frame.append(make('span', { class: 'kind', 'aria-hidden': 'true' }, [make('span', { class: 'material-symbols-rounded', text: kind === 'video' ? 'videocam' : 'image' })]));
+
+	const open = make('button', { class: 'work-open', type: 'button', 'aria-label': `Open ${title}` }, [
+		make('span', { class: 'material-symbols-rounded', 'aria-hidden': 'true', text: kind === 'video' ? 'play_arrow' : 'zoom_in' }),
+	]);
+
+	frame.append(open);
+
+	// a plain element, not md-card: 36 web components made sorting and switching views slow.
+	const card = make('article', { class: 'tone work-card tone-surface', 'data-pop': true }, [
 		make('div', { class: 'card-body' }, [frame, meta]),
 	]);
+
+	const show = event => {
+		event.stopPropagation();
+		openWorkViewer(item);
+	};
+
+	open.addEventListener('click', show);
+	card.addEventListener('click', show);
+	card.style.cursor = 'pointer';
+
+	// a muted preview streams while the pointer is over a video card, and is let go of a moment after it leaves.
+	if (kind === 'video') {
+		let letGo = 0;
+
+		card.addEventListener('pointerenter', () => {
+			clearTimeout(letGo);
+
+			if (!item.ready) {
+				return;
+			}
+
+			if (!item.video.getAttribute('src')) {
+				item.video.preload = 'auto';
+				item.video.src = file.url;
+			}
+
+			item.video.play().catch(() => {});
+		});
+
+		card.addEventListener('pointerleave', () => {
+			item.video.pause();
+			clearTimeout(letGo);
+			letGo = setTimeout(() => releaseVideo(item.video), 2500);
+		});
+
+		item.letGo = () => {
+			clearTimeout(letGo);
+			releaseVideo(item.video);
+		};
+	}
+
+	item.card = card;
+
+	return item;
+}
+
+function openWorkViewer(item) {
+	const list = workState.visible.length ? workState.visible : [item];
+
+	openViewer(
+		list.map(entry => ({ type: entry.kind, src: entry.url, title: entry.title, sub: entry.kind === 'video' ? 'Video' : 'Image' })),
+		Math.max(list.indexOf(item), 0)
+	);
+
+	// whatever was previewing on a card is let go of: the opened video gets the whole connection.
+	list.forEach(entry => entry.letGo?.());
+}
+
+// sorts and filters the cards. the cards are never moved in the page (moving a video resets it): the grid's `order` does the sorting.
+function applyWorkView(grid, items, animate) {
+	const byTitle = (a, b) => a.title.localeCompare(b.title, undefined, { numeric: true, sensitivity: 'base' });
+
+	const sorted = [...items].sort((a, b) => {
+		if (workView.sort === 'az') {
+			return byTitle(a, b);
+		}
+
+		if (workView.sort === 'za') {
+			return byTitle(b, a);
+		}
+
+		if (workView.sort === 'type') {
+			return (a.kind === b.kind ? 0 : a.kind === 'video' ? -1 : 1) || a.index - b.index;
+		}
+
+		return a.index - b.index;
+	});
+
+	const visible = sorted.filter(item => workView.filter === 'all' || item.kind === workView.filter);
+	const shown = new Set(visible);
+
+	grid.className = `work-grid layout-${workView.layout}`;
+
+	sorted.forEach((item, rank) => {
+		item.card.style.order = String(rank);
+		item.card.hidden = !shown.has(item);
+	});
+
+	workState.visible = visible;
+
+	if (animate && !reducedMotion.matches) {
+		popVisible(visible);
+	}
+}
+
+// only the cards that are on screen animate, and only a handful: that is what keeps sorting smooth.
+function popVisible(list) {
+	let count = 0;
+
+	for (const item of list) {
+		const box = item.card.getBoundingClientRect();
+
+		if (box.bottom < -40 || box.top > window.innerHeight * 1.1) {
+			continue;
+		}
+
+		item.card.animate(
+			[{ opacity: 0, transform: 'translateY(16px) scale(0.96)' }, { opacity: 1, transform: 'none' }],
+			{ duration: 340, delay: Math.min(count, 9) * 26, easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)', fill: 'backwards' }
+		);
+
+		if (++count >= 14) {
+			break;
+		}
+	}
+}
+
+// a segmented control of plain buttons: nothing to wait for, so its icons are there from the very first frame.
+function segmented(label, options, value, onChange) {
+	const group = make('div', { class: 'seg', role: 'radiogroup', 'aria-label': label });
+
+	options.forEach(([id, text, icon]) => {
+		const button = make('button', { class: 'seg-btn', type: 'button', role: 'radio', 'data-value': id }, [
+			make('span', { class: 'material-symbols-rounded', 'aria-hidden': 'true', text: icon }),
+			make('span', { class: 'seg-text', text }),
+		]);
+
+		button.addEventListener('click', () => {
+			if (current !== id) {
+				onChange(id);
+			}
+		});
+
+		group.append(button);
+	});
+
+	let current = value;
+
+	const set = id => {
+		current = id;
+
+		group.querySelectorAll('.seg-btn').forEach(button => {
+			const on = button.dataset.value === id;
+			button.classList.toggle('on', on);
+			button.setAttribute('aria-checked', String(on));
+		});
+	};
+
+	set(value);
+
+	return { el: group, set };
 }
 
 // loads all proof of work media.
 async function loadWork(tab, body, panel) {
-	body.append(loadingBlock('Loading work'));
+	let work = data.work;
 
-	try {
-		const files = await getWorkFiles();
-		const observer = new IntersectionObserver(entries => {
-			entries.forEach(entry => {
-				if (entry.isIntersecting) {
-					const video = entry.target;
-					video.src = video.dataset.src;
-					video.preload = 'metadata';
-					observer.unobserve(video);
-				}
-			});
-		}, { rootMargin: '700px 0px' });
+	if (!work) {
+		body.append(skeletonGrid('work', 6));
 
-		const items = files.map(file => createWorkItem(file, observer)).filter(Boolean);
-		body.innerHTML = '';
-
-		if (!items.length) {
-			body.append(make('div', { class: 'empty', text: 'No proof of work has been added yet.' }));
-			return;
+		try {
+			work = { files: await getWorkFiles() };
+		} catch (error) {
+			work = { error };
 		}
 
-		const head = panel.querySelector('.panel-head');
-
-		if (head) {
-			head.append(make('md-chip', { variant: 'assist', icon: 'play_circle', label: `${items.length} ${items.length === 1 ? 'project' : 'projects'}` }));
-		}
-
-		body.append(make('div', { class: 'work-grid' }, items));
-		revealPanel(panel);
-	} catch (error) {
-		console.error(error);
-		loadedTabs.delete(tab.id);
+		data.work = work;
 		body.innerHTML = '';
-		body.append(make('div', { class: 'empty', text: error.message || 'Unable to load proof of work.' }));
 	}
+
+	if (work.error) {
+		console.error(work.error);
+		loadedTabs.delete(tab.id);
+		data.work = null;
+		body.append(make('div', { class: 'empty', text: work.error.message || 'Unable to load proof of work.' }));
+		return;
+	}
+
+	const items = work.files.map((file, index) => createWorkItem(file, index)).filter(Boolean);
+
+	if (!items.length) {
+		body.append(make('div', { class: 'empty', text: 'No proof of work has been added yet.' }));
+		return;
+	}
+
+	const head = panel.querySelector('.panel-head');
+	const countChip = make('md-chip', { variant: 'assist', icon: 'play_circle', label: '' });
+	head?.append(countChip);
+
+	const grid = make('div', { class: 'work-grid' });
+	const empty = make('div', { class: 'empty', text: 'Nothing matches that filter.', hidden: true });
+	const countOf = kind => items.filter(item => kind === 'all' || item.kind === kind).length;
+
+	// toolbar: filter by type, sort, and how the projects are laid out.
+	const filterOptions = WORK_FILTERS.filter(([value]) => value === 'all' || countOf(value)).map(([value, label]) => [value, `${label} · ${countOf(value)}`, value === 'video' ? 'videocam' : value === 'image' ? 'image' : 'apps']);
+	const filterControl = segmented('Filter by type', filterOptions, workView.filter, value => {
+		workView.filter = value;
+		saveWorkView();
+		refresh(true);
+	});
+
+	const sortControl = segmented('Sort projects', WORK_SORTS, workView.sort, value => {
+		workView.sort = value;
+		saveWorkView();
+		refresh(true);
+	});
+
+	const layoutControl = segmented('Layout', WORK_LAYOUTS, workView.layout, value => {
+		workView.layout = value;
+		saveWorkView();
+		refresh(true);
+	});
+
+	const bar = make('div', { class: 'work-bar', 'data-pop': true }, [
+		make('div', { class: 'work-bar-group' }, [make('span', { class: 'field-label', text: 'Show' }), filterControl.el]),
+		make('div', { class: 'work-bar-group' }, [make('span', { class: 'field-label', text: 'Sort' }), sortControl.el]),
+		make('div', { class: 'work-bar-group' }, [make('span', { class: 'field-label', text: 'View' }), layoutControl.el]),
+	]);
+
+	const refresh = animate => {
+		applyWorkView(grid, items, animate);
+
+		filterControl.set(workView.filter);
+		sortControl.set(workView.sort);
+		layoutControl.set(workView.layout);
+
+		const shown = workState.visible.length;
+		countChip.setAttribute('label', shown === items.length ? `${items.length} ${items.length === 1 ? 'project' : 'projects'}` : `${shown} of ${items.length} projects`);
+		empty.hidden = shown > 0;
+	};
+
+	// the cards go into the grid once and never move again; sorting only changes their `order`.
+	items.forEach(item => grid.append(item.card));
+	body.append(bar, grid, empty);
+	refresh(false);
+
+	// nothing is downloaded until the tab is opened (wantMedia is called from switchTab).
+	setLazyJobs('work', items.map(item => item.load));
+
+	revealPanel(panel);
 }
 
 // >> reviews
@@ -923,17 +1540,164 @@ async function getReviewFiles() {
 		.map(client => ({ name: client.name, url: `${github.raw}/Reviews/${encodeURIComponent(client.name)}/index.json` }));
 }
 
-function openLightbox(src, alt) {
-	const dialog = $('#lightbox');
-	const image = $('img', dialog);
+// >> viewer
+// one big viewer for everything: pictures and videos, with a title, arrows, dots and a counter.
 
-	image.src = src;
-	image.alt = alt;
-	dialog.showModal();
+const viewer = { entries: [], index: 0, dialog: null, parts: null, startX: null };
+
+function openViewer(entries, index = 0) {
+	if (!entries.length || !viewer.dialog) {
+		return;
+	}
+
+	viewer.entries = entries;
+	viewer.index = Math.min(Math.max(index, 0), entries.length - 1);
+
+	const { dots } = viewer.parts;
+
+	dots.replaceChildren(...entries.map((entry, i) => {
+		const dot = make('button', { class: 'vdot', type: 'button', role: 'tab', 'aria-label': `${i + 1}: ${entry.title}`, title: entry.title });
+		dot.addEventListener('click', () => goViewer(i));
+		return dot;
+	}));
+
+	renderViewer(0);
+
+	if (!viewer.dialog.open) {
+		viewer.dialog.showModal();
+	}
+}
+
+function goViewer(index) {
+	if (index === viewer.index) {
+		return;
+	}
+
+	const direction = index > viewer.index ? 1 : -1;
+	viewer.index = index;
+	renderViewer(direction);
+}
+
+function stepViewer(direction) {
+	const count = viewer.entries.length;
+
+	if (count < 2) {
+		return;
+	}
+
+	viewer.index = (viewer.index + direction + count) % count;
+	renderViewer(direction);
+}
+
+function viewerSlide(entry) {
+	const slide = make('div', { class: 'viewer-slide' });
+	const cover = make('div', { class: 'skel skel-fill', 'aria-hidden': 'true' });
+	const spinner = make('div', { class: 'buffer' }, [loader(64)]);
+	const ready = () => {
+		cover.classList.add('gone');
+		spinner.classList.add('done');
+	};
+	let media;
+
+	if (entry.type === 'video') {
+		// no native controls (and no native buffering circle) until the video can play: our own loader is the only thing on top.
+		media = make('video', { playsinline: true, autoplay: true, preload: 'auto', 'aria-label': entry.title });
+		media.addEventListener('loadeddata', () => {
+			media.controls = true;
+			ready();
+		});
+		media.addEventListener('waiting', () => {
+			cover.classList.remove('gone');
+			spinner.classList.remove('done');
+		});
+		media.addEventListener('playing', ready);
+		media.addEventListener('error', ready);
+		media.src = entry.src;
+	} else {
+		media = make('img', { alt: entry.title, draggable: 'false', decoding: 'async' });
+		media.addEventListener('load', ready);
+		media.addEventListener('error', ready);
+		media.src = entry.src;
+
+		if (media.complete) {
+			ready();
+		}
+	}
+
+	slide.append(media, cover, spinner);
+
+	return slide;
+}
+
+function renderViewer(direction) {
+	const { media, title, sub, count, prev, next, dots } = viewer.parts;
+	const entry = viewer.entries[viewer.index];
+	const many = viewer.entries.length > 1;
+
+	title.textContent = entry.title;
+	sub.textContent = entry.sub || '';
+	count.textContent = `${viewer.index + 1} / ${viewer.entries.length}`;
+	prev.hidden = next.hidden = dots.hidden = !many;
+
+	[...dots.children].forEach((dot, i) => {
+		const distance = Math.abs(i - viewer.index);
+		dot.classList.toggle('on', distance === 0);
+		dot.setAttribute('aria-selected', String(distance === 0));
+		dot.hidden = distance > 6;
+		dot.style.setProperty('--d', String(Math.min(distance, 6)));
+	});
+
+	const slide = viewerSlide(entry);
+	media.replaceChildren(slide);
+
+	if (!reducedMotion.matches) {
+		const { easing, duration } = spring();
+
+		slide.animate(
+			[{ opacity: 0, transform: direction ? `translateX(${direction * 56}px) scale(0.95)` : 'scale(0.92)' }, { opacity: 1, transform: 'none' }],
+			{ duration: duration, easing }
+		);
+	}
+
+	// the neighbours are warmed up so the arrows feel instant.
+	[viewer.index - 1, viewer.index + 1].forEach(i => {
+		const neighbour = viewer.entries[(i + viewer.entries.length) % viewer.entries.length];
+
+		if (neighbour && neighbour.type === 'image') {
+			new Image().src = neighbour.src;
+		}
+	});
+}
+
+// reads every review (and warms up the picture of each person).
+async function fetchReviews(onEach) {
+	const files = await getReviewFiles();
+
+	const reviews = await Promise.all(
+		files.map(async file => {
+			const review = await fetchJson(file.url, null);
+
+			if (!review) {
+				return null;
+			}
+
+			// pfp and proof are relative to the review's own folder.
+			review.pfp = resolveFrom(file.url, review.pfp);
+			review.proof = resolveFrom(file.url, review.proof);
+
+			if (onEach) {
+				await onEach(review);
+			}
+
+			return review;
+		})
+	);
+
+	return reviews.filter(Boolean);
 }
 
 // creates a review card from json data.
-function createReview(review, index) {
+function createReview(review, index, proofs) {
 	const name = review.name || 'Anonymous';
 	const tone = TONES[(index + 1) % TONES.length];
 
@@ -966,7 +1730,9 @@ function createReview(review, index) {
 		let loaded = false;
 
 		image.addEventListener('load', () => loaderBox.remove());
-		zoom.addEventListener('click', () => openLightbox(review.proof, image.alt));
+		zoom.addEventListener('click', () => {
+			openViewer(proofs.map(entry => ({ type: 'image', src: entry.proof, title: entry.name || 'Anonymous', sub: 'Review proof' })), Math.max(proofs.indexOf(review), 0));
+		});
 		button.addEventListener('click', () => {
 			const open = proof.classList.toggle('open');
 
@@ -985,77 +1751,94 @@ function createReview(review, index) {
 	return make('md-card', { class: `tone review tone-${tone}`, variant: 'filled', 'data-pop': true }, [inner]);
 }
 
-// loads review json files.
+// builds the review cards from the preloaded data.
 async function loadReviews(tab, body, panel) {
-	body.append(loadingBlock('Loading reviews'));
+	let reviews = data.reviews;
 
-	try {
-		const files = await getReviewFiles();
+	if (!reviews) {
+		body.append(skeletonGrid('review', 5));
 
-		const reviews = await Promise.all(
-			files.map(async file => {
-				const review = await fetchJson(file.url, null);
-
-				if (!review) {
-					return null;
-				}
-
-				// pfp and proof are relative to the review's own folder.
-				review.pfp = resolveFrom(file.url, review.pfp);
-				review.proof = resolveFrom(file.url, review.proof);
-
-				return review;
-			})
-		);
-
-		body.innerHTML = '';
-
-		const valid = reviews.filter(Boolean);
-
-		if (!valid.length) {
-			body.append(make('div', { class: 'empty', text: 'No reviews have been added yet.' }));
-			return;
+		try {
+			reviews = { items: await fetchReviews() };
+		} catch (error) {
+			reviews = { error };
 		}
 
-		const head = panel.querySelector('.panel-head');
-
-		if (head) {
-			head.append(make('md-chip', { variant: 'assist', icon: 'star', label: `${valid.length} ${valid.length === 1 ? 'review' : 'reviews'}` }));
-		}
-
-		body.append(make('div', { class: 'review-cols' }, valid.map(createReview)));
-		revealPanel(panel);
-	} catch (error) {
-		console.error('Failed to load reviews:', error);
-		loadedTabs.delete(tab.id);
+		data.reviews = reviews;
 		body.innerHTML = '';
-		body.append(make('div', { class: 'empty', text: error.message || 'Unable to load reviews.' }));
 	}
+
+	if (reviews.error) {
+		console.error('Failed to load reviews:', reviews.error);
+		loadedTabs.delete(tab.id);
+		data.reviews = null;
+		body.append(make('div', { class: 'empty', text: reviews.error.message || 'Unable to load reviews.' }));
+		return;
+	}
+
+	const valid = reviews.items;
+
+	if (!valid.length) {
+		body.append(make('div', { class: 'empty', text: 'No reviews have been added yet.' }));
+		return;
+	}
+
+	const head = panel.querySelector('.panel-head');
+
+	if (head) {
+		head.append(make('md-chip', { variant: 'assist', icon: 'star', label: `${valid.length} ${valid.length === 1 ? 'review' : 'reviews'}` }));
+	}
+
+	const proofs = valid.filter(review => review.proof);
+
+	body.append(make('div', { class: 'review-cols' }, valid.map((review, index) => createReview(review, index, proofs))));
+
+
+	revealPanel(panel);
 }
 
 // >> contact
 
-function contactIcon(icon, index) {
+// (what to look for in a link) -> [name, icon]. the icon is drawn as a glyph, so every card looks the same.
+const PLATFORMS = [
+	[/roblox\.com/i, 'Roblox', 'roblox'],
+	[/discord/i, 'Discord', 'discord'],
+	[/github\.com/i, 'GitHub', 'github'],
+	[/youtu(\.be|be\.com)/i, 'YouTube', 'youtube'],
+	[/(^|\/\/|\.)(twitter|x)\.com/i, 'X', 'x'],
+	[/^mailto:/i, 'Email', 'email'],
+];
+
+function platformOf(url) {
+	return PLATFORMS.find(([pattern]) => pattern.test(url || '')) || null;
+}
+
+function hostOf(url) {
+	try {
+		return new URL(url).hostname.replace(/^www\./, '');
+	} catch (error) {
+		return 'Link';
+	}
+}
+
+// a cookie-shaped tile with the brand glyph inside. a picture file, or a material symbol, works too.
+function contactIcon(contact, index) {
 	const shapeName = FACE_SHAPES[(index * 2 + 1) % FACE_SHAPES.length];
+	const platform = platformOf(contact.url);
+	const icon = contact.icon || 'link';
+	const isFile = /[./]/.test(icon) && !ICONS[icon];
+	const glyph = ICONS[icon] ? icon : isFile && platform ? platform[2] : null;
+	const tile = make('div', { class: 'contact-icon', 'aria-hidden': 'true' }, [make('md-shape', { name: shapeName, color: 'var(--ic-bg)' })]);
 
-	if (ICONS[icon]) {
-		return make('div', { class: 'contact-icon', 'aria-hidden': 'true' }, [
-			make('md-shape', { name: shapeName, color: 'var(--tone-accent)' }),
-			make('span', { html: `<svg viewBox="0 0 24 24"><path d="${ICONS[icon]}"/></svg>` }),
-		]);
+	if (glyph) {
+		tile.append(make('span', { class: 'glyph', html: `<svg viewBox="0 0 24 24" focusable="false"><path fill-rule="evenodd" d="${ICONS[glyph]}"/></svg>` }));
+	} else if (isFile) {
+		tile.append(make('span', { class: 'glyph photo' }, [make('img', { src: icon, alt: '', draggable: 'false' })]));
+	} else {
+		tile.append(make('span', { class: 'material-symbols-rounded icon', text: icon }));
 	}
 
-	if (/[./]/.test(icon)) {
-		// a picture: it takes the shape itself.
-		return make('div', { class: 'contact-icon', 'aria-hidden': 'true' }, [
-			make('md-shape', { name: shapeName, mask: true, style: 'position:absolute;inset:0;width:100%;height:100%' }, [make('img', { src: icon, alt: '', style: 'width:100%;height:100%;object-fit:cover' })]),
-		]);
-	}
-
-	return make('div', { class: 'contact-icon', 'aria-hidden': 'true' }, [
-		make('md-shape', { name: shapeName, color: 'var(--tone-accent)' }),
-		make('span', { class: 'material-symbols-rounded icon', text: icon }),
-	]);
+	return tile;
 }
 
 async function copyText(text) {
@@ -1069,7 +1852,14 @@ async function copyText(text) {
 
 // loads the contact links from Config/contact.json.
 async function loadContact(tab, body, panel) {
-	const contacts = await fetchJson(`${CONFIG_DIR}/contact.json`, []);
+	let contacts = data.contacts;
+
+	if (!contacts) {
+		body.append(skeletonGrid('contact', 2));
+		contacts = await fetchJson(`${CONFIG_DIR}/contact.json`, []);
+		data.contacts = contacts;
+		body.innerHTML = '';
+	}
 
 	if (!contacts.length) {
 		body.append(make('div', { class: 'empty', text: 'No contact links have been added yet.' }));
@@ -1080,8 +1870,11 @@ async function loadContact(tab, body, panel) {
 
 	contacts.forEach((contact, index) => {
 		const label = contact.label || contact.url || '';
+		const platform = platformOf(contact.url);
+		const sub = platform ? `Open on ${platform[1]}` : hostOf(contact.url);
 		const link = make('a', { class: 'sr-only', href: contact.url || '#', target: '_blank', rel: 'noopener noreferrer', text: `Open ${label}` });
 		const copy = make('md-icon-button', { icon: 'content_copy', 'aria-label': `Copy ${label}`, title: 'Copy', style: 'position:relative;z-index:2' });
+
 		copy.addEventListener('click', event => {
 			event.stopPropagation();
 			copyText(label);
@@ -1091,15 +1884,23 @@ async function loadContact(tab, body, panel) {
 
 		const card = make('md-card', { class: `tone contact-card tone-${TONES[index % TONES.length]}`, variant: 'filled', interactive: true, 'data-pop': true }, [
 			make('div', { class: 'card-body' }, [
-				contactIcon(contact.icon || 'link', index),
-				make('div', { class: 'contact-label' }, [make('span', { text: label })]),
-				make('div', { class: 'contact-actions' }, [copy, make('span', { class: 'material-symbols-rounded', 'aria-hidden': 'true', text: 'arrow_outward', style: 'align-self:center;padding:12px' })]),
+				contactIcon(contact, index),
+				make('div', { class: 'contact-text' }, [
+					make('span', { class: 'contact-label', text: label, title: label }),
+					make('span', { class: 'contact-sub', text: sub }),
+				]),
+				make('div', { class: 'contact-actions' }, [
+					copy,
+					make('span', { class: 'contact-go', 'aria-hidden': 'true' }, [make('span', { class: 'material-symbols-rounded', text: 'arrow_outward' })]),
+				]),
 			]),
 			link,
 		]);
 
 		card.style.cursor = 'pointer';
-		card.addEventListener('click', () => {
+		card.addEventListener('click', event => {
+			const box = card.getBoundingClientRect();
+			burst(event.clientX || box.left + box.width / 2, event.clientY || box.top + box.height / 2, 7);
 			window.open(contact.url, '_blank', 'noopener,noreferrer');
 		});
 
@@ -1250,31 +2051,189 @@ function buildFab() {
 	fab.append(button);
 
 	// the label folds away after a moment, and comes back when you point at it.
-	const collapse = () => button.setAttribute('expanded', 'false');
-	const expand = () => button.setAttribute('expanded', '');
-	const timer = setTimeout(collapse, 4500);
+	// (the width changes under the pointer, so the folding is debounced: no flicker, and no re-render on every jiggle)
+	let folding = 0;
+	let open = true;
 
-	window.addEventListener('scroll', () => {
-		clearTimeout(timer);
-		collapse();
-	}, { once: true, passive: true });
+	const setOpen = value => {
+		clearTimeout(folding);
+
+		if (open !== value) {
+			open = value;
+			button.setAttribute('expanded', value ? '' : 'false');
+		}
+	};
+
+	const collapse = (delay = 0) => {
+		clearTimeout(folding);
+		folding = setTimeout(() => setOpen(false), delay);
+	};
+
+	const expand = () => setOpen(true);
+
+	collapse(4500);
+
+	window.addEventListener('scroll', () => collapse(), { once: true, passive: true });
 
 	button.addEventListener('pointerenter', expand);
-	button.addEventListener('pointerleave', collapse);
+	button.addEventListener('pointerleave', () => collapse(450));
 	button.addEventListener('focus', expand);
-	button.addEventListener('blur', collapse);
+	button.addEventListener('blur', () => collapse());
 }
 
 function buildLightbox() {
 	const dialog = $('#lightbox');
+	dialog.innerHTML = '';
+
+	const title = make('h3');
+	const sub = make('small');
+	const count = make('span', { class: 'viewer-count', 'aria-live': 'polite' });
 	const close = make('md-icon-button', { icon: 'close', 'aria-label': 'Close', variant: 'tonal' });
+	const prev = make('md-icon-button', { icon: 'chevron_left', 'aria-label': 'Previous', variant: 'tonal', size: 'large', class: 'viewer-nav prev' });
+	const next = make('md-icon-button', { icon: 'chevron_right', 'aria-label': 'Next', variant: 'tonal', size: 'large', class: 'viewer-nav next' });
+	const media = make('div', { class: 'viewer-media' });
+	const dots = make('div', { class: 'viewer-dots', role: 'tablist', 'aria-label': 'Choose one' });
+
+	dialog.append(
+		make('div', { class: 'viewer-top' }, [make('div', { class: 'viewer-title' }, [title, sub]), count, close]),
+		make('div', { class: 'viewer-stage' }, [prev, media, next]),
+		dots
+	);
+
 	close.addEventListener('click', () => dialog.close());
-	$('.bar', dialog).append(close);
+	prev.addEventListener('click', () => stepViewer(-1));
+	next.addEventListener('click', () => stepViewer(1));
+
+	// clicking the dark area around the picture closes it.
 	dialog.addEventListener('click', event => {
 		if (event.target === dialog) {
 			dialog.close();
 		}
 	});
+
+	dialog.addEventListener('keydown', event => {
+		if (event.key === 'ArrowRight') {
+			stepViewer(1);
+		} else if (event.key === 'ArrowLeft') {
+			stepViewer(-1);
+		} else if (event.key === 'Home') {
+			goViewer(0);
+		} else if (event.key === 'End') {
+			goViewer(viewer.entries.length - 1);
+		}
+	});
+
+	// swipe on touch screens.
+	media.addEventListener('pointerdown', event => {
+		viewer.startX = event.pointerType === 'mouse' ? null : event.clientX;
+	});
+
+	media.addEventListener('pointerup', event => {
+		if (viewer.startX === null) {
+			return;
+		}
+
+		const dx = event.clientX - viewer.startX;
+		viewer.startX = null;
+
+		if (Math.abs(dx) > 50) {
+			stepViewer(dx < 0 ? 1 : -1);
+		}
+	});
+
+	// closing stops a playing video.
+	dialog.addEventListener('close', () => media.replaceChildren());
+
+	viewer.dialog = dialog;
+	viewer.parts = { media, title, sub, count, prev, next, dots };
+}
+
+// >> boot: load everything first
+
+function bootProgress(fraction, label) {
+	window.__boot?.progress(fraction, label);
+}
+
+// loads and decodes a picture. never rejects: a missing picture must not hold the page back.
+function preloadImage(src, timeout = 8000) {
+	return new Promise(resolve => {
+		if (!src) {
+			resolve(false);
+			return;
+		}
+
+		const image = new Image();
+		const timer = setTimeout(() => resolve(false), timeout);
+		const done = ok => {
+			clearTimeout(timer);
+			resolve(ok);
+		};
+
+		image.onload = () => (image.decode ? image.decode().catch(() => {}) : Promise.resolve()).then(() => done(true));
+		image.onerror = () => done(false);
+		image.src = src;
+	});
+}
+
+// every page, the reviews (with their pictures), the list of work and the contact links are fetched while the splash is up.
+async function preloadAll() {
+	let expected = 0;
+	let finished = 0;
+
+	const task = (label, work) => {
+		expected++;
+		bootProgress(0.08 + 0.88 * (finished / expected), label);
+
+		return Promise.resolve().then(work).catch(error => console.error(`preload: ${label}`, error)).then(value => {
+			finished++;
+			bootProgress(0.08 + 0.88 * (finished / expected), label);
+
+			return value;
+		});
+	};
+
+	const pageTabs = tabList.filter(tab => !['work', 'reviews', 'contact'].includes(tab.type));
+	const jobs = [
+		task('Getting the fonts ready', () => Promise.all([
+			document.fonts?.load("24px 'Material Symbols Rounded'", 'home'),
+			document.fonts?.load("24px 'Material Symbols Outlined'", 'home'),
+			document.fonts?.load("700 24px 'Google Sans'", 'Numan'),
+			document.fonts?.load("400 16px 'Google Sans'", 'Numan'),
+		]).then(() => document.fonts?.ready)),
+		site.avatar ? task('Loading the portrait', () => preloadImage(site.avatar)) : null,
+		...pageTabs.map(tab => task(`Loading ${tab.label || tab.id}`, async () => {
+			data.pages.set(tab.id, await fetchJson(`${CONFIG_DIR}/pages/${tab.id}.json`, null));
+		})),
+	];
+
+	if (tabList.some(tab => tab.type === 'contact')) {
+		jobs.push(task('Loading contact links', async () => {
+			data.contacts = await fetchJson(`${CONFIG_DIR}/contact.json`, []);
+		}));
+	}
+
+	if (tabList.some(tab => tab.type === 'work')) {
+		jobs.push(task('Finding the proof of work', async () => {
+			try {
+				data.work = { files: await getWorkFiles() };
+			} catch (error) {
+				data.work = { error };
+			}
+		}));
+	}
+
+	if (tabList.some(tab => tab.type === 'reviews')) {
+		jobs.push(task('Loading the reviews', async () => {
+			try {
+				data.reviews = { items: await fetchReviews(review => preloadImage(review.pfp, 6000)) };
+			} catch (error) {
+				data.reviews = { error };
+			}
+		}));
+	}
+
+	// never wait more than a few seconds: whatever is missing loads when its tab opens.
+	await Promise.race([Promise.all(jobs.filter(Boolean)), new Promise(resolve => setTimeout(resolve, 12000))]);
 }
 
 // >> start
@@ -1290,6 +2249,8 @@ function showFailure(message) {
 }
 
 async function init() {
+	bootProgress(0.03, 'Loading the components');
+
 	try {
 		md3 = await import('./vendor/md3e.js');
 	} catch (error) {
@@ -1297,6 +2258,8 @@ async function init() {
 		showFailure('<b>The page could not load its components.</b><br>Make sure the <code>Site</code> folder is uploaded next to <code>index.html</code>.');
 		return;
 	}
+
+	bootProgress(0.06, 'Reading the settings');
 
 	const [siteData, seoData, tabData] = await Promise.all([
 		fetchJson(`${CONFIG_DIR}/site.json`, null),
@@ -1319,8 +2282,16 @@ async function init() {
 		tabList = [{ id: 'home', label: 'Home', type: 'page' }];
 	}
 
+	window.__boot?.setName(site.name || '');
+
 	applyFont();
 	applyTheme();
+
+	// everything (pages, reviews, work, contact, the portrait) loads here, behind the splash.
+	await preloadAll();
+
+	bootProgress(0.97, 'Building the pages');
+
 	renderHeader();
 	buildBackdrop();
 	buildNav();
@@ -1328,16 +2299,70 @@ async function init() {
 	buildFab();
 	buildLightbox();
 
+	// the drifting shapes + cursor cookie start now, BEHIND the splash (their worker needs a moment), so nothing hitches when it lifts.
+	startFx();
+
+	// a flag on <html> while any dialog is open: the background stops moving (nobody can see it).
+	new MutationObserver(() => document.documentElement.classList.toggle('modal-open', Boolean(document.querySelector('dialog[open]')))).observe(document.body, { subtree: true, attributes: true, attributeFilter: ['open'] });
+
 	$('#year').textContent = new Date().getFullYear();
 	$('#foot-name').textContent = site.name || '';
 
-	openHashTab();
+	// every tab is built now, so switching tabs never waits for anything.
+	await Promise.all(tabList.map(tab => {
+		loadTab(tab, $(`#tab-${tab.id}`));
 
-	// let the boot splash finish its first morph, then reveal.
-	setTimeout(() => {
+		return tabPromises.get(tab.id);
+	}));
+
+	openHashTab();
+	settleLiquid();
+	bootProgress(1, 'Ready');
+
+	// the bar runs to the end, then the splash lifts and the page springs in.
+	const reveal = () => {
 		document.documentElement.classList.remove('booting');
+		settleLiquid();
 		springIn(document.querySelectorAll('#panels .panel.active [data-pop]'), { from: 30, step: 60, max: 12 });
-	}, 650);
+	};
+
+	if (window.__boot) {
+		let revealed = false;
+		const once = () => {
+			if (!revealed) {
+				revealed = true;
+				reveal();
+			}
+		};
+
+		// the bar has arrived: do the layout work NOW, while the splash is still opaque and the loader keeps turning,
+		// so the fade that follows has nothing left to compute.
+		window.__boot.finish(() => {
+			settleLiquid();
+			document.body.getBoundingClientRect();
+			setTimeout(once, 280);
+		});
+		setTimeout(once, 2500);   // whatever happens, the splash never stays
+	} else {
+		reveal();
+	}
+}
+
+// the drifting shapes + cursor follower + trail load after the page is up, so they never slow the loading.
+function startFx() {
+	import('./fx.js').then(module => {
+		fxRef = module.initFx({
+			shapes: theme.shapes !== false,
+			colors: () => ({
+				primary: cssVar('--md-sys-color-primary'),
+				secondary: cssVar('--md-sys-color-secondary'),
+				tertiary: cssVar('--md-sys-color-tertiary'),
+				primaryContainer: cssVar('--md-sys-color-primary-container'),
+				tertiaryContainer: cssVar('--md-sys-color-tertiary-container'),
+				secondaryContainer: cssVar('--md-sys-color-secondary-container'),
+			}),
+		});
+	}).catch(error => console.error('fx', error));
 }
 
 window.addEventListener('hashchange', () => {

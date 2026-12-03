@@ -31,19 +31,119 @@
 	<meta name="theme-color" content="#ff0000">
 	<!-- CONFIG:HEAD:END -->
 
+	<!-- the splash: plain HTML + CSS + this tiny script, so it has the site's colours before anything else loads.
+	     the colours are remembered from the last visit (app.js saves them); the very first visit is guessed from the seed colour.
+	     the loader itself (the Material 3 morphing shape and the wavy bar) is Site/boot-ui.js. -->
+	<style id="boot-css">
+		html { scrollbar-gutter: stable; }   /* the scrollbar's space is always kept: nothing shifts when the splash lifts */
+		html.booting body { overflow: hidden; }
+		.boot { position: fixed; inset: 0; z-index: 9999; display: grid; place-items: center; background: var(--b-surface, #141218); color: var(--b-on, #e6e0e9); transition: opacity .55s cubic-bezier(.2, 0, 0, 1), visibility .55s, background-color .5s; will-change: opacity; }
+		html:not(.booting) .boot { opacity: 0; visibility: hidden; pointer-events: none; }
+		.boot::before { content: ''; position: absolute; inset: 0; background: radial-gradient(900px 560px at 12% -10%, color-mix(in srgb, var(--b-container, #4f378b) 55%, transparent), transparent 62%), radial-gradient(760px 520px at 100% 108%, color-mix(in srgb, var(--b-tertiary, #efb8c8) 20%, transparent), transparent 62%); }
+		.boot-stack { position: relative; display: grid; justify-items: center; gap: 26px; padding: 24px; }
+		.boot-icon { width: 104px; height: 104px; border-radius: 50%; background: var(--b-container, #4f378b); display: grid; place-items: center; overflow: hidden; box-shadow: 0 0 46px color-mix(in srgb, var(--b-primary, #d0bcff) 34%, transparent); animation: b-in .6s cubic-bezier(.34, 1.56, .64, 1) .05s both; }
+		.boot-icon canvas { width: 96px; height: 96px; display: block; grid-area: 1 / 1; }
+		/* a still cookie (drawn at once by boot-ui.js, turned by css) stands in until the worker has drawn its first frame */
+		#boot-icon-ph { animation: b-turn 4.666s linear infinite; transition: opacity .2s; }
+		#boot-icon-ph.gone { opacity: 0; }
+		@keyframes b-turn { to { transform: rotate(360deg); } }
+		.boot-title { position: relative; margin: 0; font: 700 clamp(1.7rem, 5vw, 2.5rem)/1.1 'Google Sans', 'Segoe UI', system-ui, sans-serif; letter-spacing: -.02em; min-height: 1.1em; animation: b-in .6s cubic-bezier(.34, 1.56, .64, 1) .16s both; }
+		.boot-bar { position: relative; width: min(260px, 64vw); height: 16px; animation: b-in .6s cubic-bezier(.34, 1.56, .64, 1) .26s both; }
+		.boot-bar canvas { width: 100%; height: 100%; display: block; }
+		.boot-label { position: relative; margin: -8px 0 0; min-height: 1.4em; font: 500 .95rem/1.4 'Google Sans', 'Segoe UI', system-ui, sans-serif; color: var(--b-onv, #cac4d0); animation: b-in .6s cubic-bezier(.34, 1.56, .64, 1) .34s both; }
+		@keyframes b-in { from { opacity: 0; transform: translateY(12px) scale(.82); } to { opacity: 1; transform: none; } }
+		@media (prefers-reduced-motion: reduce) { .boot *, .boot { animation-duration: .01ms !important; } }
+	</style>
+	<script>
+	(() => {
+		const root = document.documentElement;
+		let prefs = {}, cache = {};
+		try { prefs = JSON.parse(localStorage.getItem('portfolio-theme-v1')) || {}; } catch (e) {}
+		try { cache = JSON.parse(localStorage.getItem('portfolio-boot-v1')) || {}; } catch (e) {}
+
+		const mode = prefs.colorMode || 'auto';
+		const dark = mode === 'dark' || (mode === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches);
+		const key = dark ? 'dark' : 'light';
+		const apply = colors => { for (const name in colors) root.style.setProperty('--b-' + name, colors[name]); };
+
+		// a rough palette from a seed colour, only used when nothing has been remembered yet.
+		function guess(seed) {
+			const hex = /^#?([0-9a-f]{6})/i.exec(seed || '');
+			const n = parseInt((hex ? hex[1] : 'ba1a1a'), 16);
+			const r = (n >> 16) / 255, g = ((n >> 8) & 255) / 255, b = (n & 255) / 255;
+			const max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min;
+			let h = 0;
+			if (d) h = max === r ? ((g - b) / d) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+			h = Math.round(((h * 60) + 360) % 360);
+			const hsl = (hh, s, l) => 'hsl(' + hh + ' ' + s + '% ' + l + '%)';
+			return dark
+				? { surface: hsl(h, 28, 8), on: hsl(h, 40, 92), onv: hsl(h, 20, 78), primary: hsl(h, 85, 74), container: hsl(h, 55, 30), onc: hsl(h, 90, 90), tertiary: hsl((h + 50) % 360, 70, 74) }
+				: { surface: hsl(h, 60, 98), on: hsl(h, 30, 12), onv: hsl(h, 14, 32), primary: hsl(h, 70, 42), container: hsl(h, 90, 88), onc: hsl(h, 80, 14), tertiary: hsl((h + 50) % 360, 55, 42) };
+		}
+
+		const seed = prefs.seedColor || cache.seed;
+		apply(cache[key] || guess(seed));
+
+		if (!cache[key] && !seed) {
+			fetch('Config/site.json').then(r => r.json()).then(j => apply(guess(j.theme && j.theme.seedColor))).catch(() => {});
+		}
+
+		// the page talks to the splash through this. Site/boot-ui.js draws the loader and moves the bar.
+		let label, title;
+		const boot = window.__boot = {
+			real: 0, ended: false, onEnd: null,
+			progress(fraction, text) {
+				boot.real = Math.max(boot.real, Math.min(1, fraction));
+				if (text && label) label.textContent = text;
+			},
+			finish(callback) { boot.ended = true; boot.onEnd = callback || null; },
+			setName(name) { if (title && name) title.textContent = name; },
+		};
+
+		document.addEventListener('DOMContentLoaded', () => {
+			title = document.getElementById('boot-title');
+			label = document.getElementById('boot-label');
+			if (cache.name && title) title.textContent = cache.name;
+		});
+	})();
+	</script>
+	<script type="module" src="Site/boot-ui.js"></script>
+	<link rel="modulepreload" href="Site/boot-draw.js">
+	<link rel="modulepreload" href="Site/m3-loader-data.js">
+
 	<link rel="preload" href="Site/vendor/fonts/google-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
 	<link rel="preload" href="Site/vendor/fonts/material-symbols-rounded.woff2" as="font" type="font/woff2" crossorigin>
-	<link rel="stylesheet" href="Site/vendor/fonts.css">
-	<link rel="stylesheet" href="Site/vendor/tokens.css">
-	<link rel="stylesheet" href="Site/style.css">
+	<link rel="stylesheet" href="Site/vendor/fonts.css" media="print" onload="this.media='all'">
+	<link rel="stylesheet" href="Site/vendor/tokens.css" media="print" onload="this.media='all'">
+	<link rel="stylesheet" href="Site/style.css" media="print" onload="this.media='all'">
+	<noscript>
+		<link rel="stylesheet" href="Site/vendor/fonts.css">
+		<link rel="stylesheet" href="Site/vendor/tokens.css">
+		<link rel="stylesheet" href="Site/style.css">
+	</noscript>
 	<link rel="modulepreload" href="Site/vendor/md3e.js">
 </head>
 
 <body>
-<div class="boot" id="boot" role="status" aria-live="polite">
-	<md-loading-indicator variant="contained" size="96" aria-label="Loading"></md-loading-indicator>
-	<md-progress-indicator type="linear" variant="wavy" indeterminate aria-label="Loading"></md-progress-indicator>
+<div class="boot" id="boot" role="status" aria-live="polite" aria-label="Loading">
+	<div class="boot-stack">
+		<div class="boot-icon"><canvas id="boot-icon" width="96" height="96" aria-hidden="true"></canvas><canvas id="boot-icon-ph" width="96" height="96" aria-hidden="true"></canvas></div>
+		<p class="boot-title" id="boot-title"></p>
+		<div class="boot-bar"><canvas id="boot-bar" width="240" height="16" aria-hidden="true"></canvas></div>
+		<p class="boot-label" id="boot-label">Starting</p>
+	</div>
 </div>
+
+<!-- the "liquid" blob of the tab bar: the blur + contrast merges the blob and its droplet into one drop of liquid -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+	<defs>
+		<filter id="liquid" x="-10%" y="-60%" width="120%" height="220%" color-interpolation-filters="sRGB">
+			<feGaussianBlur in="SourceGraphic" stdDeviation="6" result="blur"/>
+			<feColorMatrix in="blur" mode="matrix" values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 24 -10" result="goo"/>
+			<feComposite in="SourceGraphic" in2="goo" operator="atop"/>
+		</filter>
+	</defs>
+</svg>
 
 <div class="backdrop" id="backdrop" aria-hidden="true"></div>
 
@@ -73,10 +173,7 @@
 
 <dialog class="sheet" id="theme-sheet" aria-label="Theme settings"></dialog>
 
-<dialog class="lightbox" id="lightbox" aria-label="Proof">
-	<div class="bar"></div>
-	<img alt="">
-</dialog>
+<dialog class="lightbox" id="lightbox" aria-label="Viewer"></dialog>
 
 <md-snackbar id="toast"></md-snackbar>
 
